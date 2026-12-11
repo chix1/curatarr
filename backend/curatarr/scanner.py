@@ -190,7 +190,7 @@ async def scan(job: jobs.Job, *, item_ids=None, mode="pending", retry_missing=Fa
     if mode == "pending":
         states = ["probe_status IS NULL", "(plex_size IS NOT NULL AND size IS NOT NULL AND plex_size<>size)"]
         if retry_missing:
-            states.append("probe_status IN ('missing','error')")
+            states.append("probe_status='missing'")
         where.append("(" + " OR ".join(states) + ")")
     rows = await db.fetchall(f"SELECT * FROM media_file WHERE {' AND '.join(where) or '1'}", tuple(params))
     force = mode == "force"
