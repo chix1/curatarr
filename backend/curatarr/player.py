@@ -58,10 +58,18 @@ def _expire():
 
 
 def _profile_extra(hevc: bool) -> str:
+    """Tell Plex what a browser's Media Source can take: H.264 at 8 bit and a sane level,
+    and stereo AAC. 10-bit H.264, very high levels and 6- or 8-channel AAC are the usual
+    reasons a browser refuses a transcoded stream (bufferAppendError)."""
     codecs = "h264,hevc" if hevc else "h264"
-    return (f"add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts"
-            f"&videoCodec={codecs}&audioCodec=aac)"
-            "+add-transcode-target-audio-codec(type=videoProfile&context=streaming&protocol=hls&audioCodec=aac)")
+    return "+".join([
+        f"add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts"
+        f"&videoCodec={codecs}&audioCodec=aac)",
+        "add-limitation(scope=videoCodec&scopeName=h264&type=upperBound&name=video.bitDepth&value=8)",
+        "add-limitation(scope=videoCodec&scopeName=h264&type=upperBound&name=video.level&value=51)",
+        "add-limitation(scope=videoCodec&scopeName=h264&type=match&name=video.profile&list=baseline|main|high)",
+        "add-limitation(scope=videoAudioCodec&scopeName=aac&type=upperBound&name=audio.channels&value=2)",
+    ])
 
 
 def _streams(decision: dict) -> dict:

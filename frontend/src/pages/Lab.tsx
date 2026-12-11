@@ -104,6 +104,7 @@ function PlayerTest({ itemId }: { itemId: number }) {
   const sessionRef = useRef<string | null>(null)
   const [mode, setMode] = useState<Mode>('direct')
   const [note, setNote] = useState<string | null>(null)
+  const [diag, setDiag] = useState<string[]>([])
   const [playing, setPlaying] = useState<Mode | null>(null)
   const fellBack = useRef(false)
   const hevcSupported = useMemo(() => typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported(HEVC_MIME), [])
@@ -212,7 +213,7 @@ function PlayerTest({ itemId }: { itemId: number }) {
 
   const start = async (useMode: Mode = mode, at = 0, reason: string | null = null) => {
     stop(); setError(null); setStarted(null); setStreamDuration(null)
-    if (!reason) { setSeeks([]); fellBack.current = false }
+    if (!reason) { setSeeks([]); fellBack.current = false; setDiag([]) }
     setNote(reason)
     const click = performance.now()
     startT0.current = click
@@ -235,6 +236,16 @@ function PlayerTest({ itemId }: { itemId: number }) {
         hls.on(Hls.Events.MANIFEST_PARSED, () => { setTiming((x) => ({ ...x, manifest: performance.now() - click })); v.play().catch(() => {}) })
         hls.on(Hls.Events.ERROR, (_, d) => {
           if (!d.fatal) return
+          const lvl = hls.levels?.[hls.currentLevel >= 0 ? hls.currentLevel : 0]
+          const me = v.error
+          setDiag((x) => [...x, [
+            `${useMode} · ${d.type}/${d.details}`,
+            d.error?.message && `error: ${d.error.message}`,
+            me && `media: ${me.code} ${me.message}`,
+            lvl && `stream: ${lvl.attrs?.CODECS ?? `${lvl.videoCodec ?? '?'},${lvl.audioCodec ?? '?'}`} ${lvl.width ?? '?'}x${lvl.height ?? '?'}`,
+            d.frag && `segment ${d.frag.sn} at ${d.frag.start.toFixed(1)} s`,
+            `plex: video ${s.decision.video?.codec ?? '?'} ${s.decision.video?.decision ?? '?'}${s.decision.video?.bit_depth ? ` ${s.decision.video.bit_depth}-bit` : ''}, audio ${s.decision.audio?.codec ?? '?'} ${s.decision.audio?.decision ?? '?'} ${s.decision.audio?.channels ?? '?'} ch`,
+          ].filter(Boolean).join('\n')])
           const codecError = /buffer(Append|IncompatibleCodecs|AddCodec)|IncompatibleCodecs/i.test(d.details)
           if (codecError && useMode === 'direct' && !fellBack.current) {
             fellBack.current = true
@@ -332,6 +343,9 @@ function PlayerTest({ itemId }: { itemId: number }) {
           </div>
           {note && <p className="mt-3 text-xs text-amber-400">{note}</p>}
           {error && <p className="mt-3 text-red-400">{error}</p>}
+          {diag.length > 0 && (
+            <pre className="mt-3 max-h-48 overflow-auto whitespace-pre-wrap rounded-md bg-zinc-950 p-2 font-mono text-[11px] text-zinc-400 select-all">{diag.join('\n\n')}</pre>
+          )}
         </div>
 
         {started && (
