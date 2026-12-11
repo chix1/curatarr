@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS automation (
 
 
 def _job_types():
-    from . import fixes, library, muxarr, plexmedia, scanner
+    from . import fixes, library, muxarr, plexmedia, scanner, subtitles
     return {
         "sync": {"label": "Library sync", "touches_disks": False,
                  "description": "Read Plex, Radarr and Sonarr through their APIs. Only new or changed files are read.",
@@ -52,6 +52,12 @@ def _job_types():
         "verify_batch": {"label": "Verify a batch against the files", "touches_disks": True,
                          "description": "Check the files verified longest ago (or never) against the disk; Plex is told when its info was outdated.",
                          "run": scanner.verify_batch},
+        "subtitles": {"label": "Analyse subtitles", "touches_disks": True,
+                      "description": "Read and grade external subtitles of titles that are new or whose subtitles changed in Plex. Nothing is changed.",
+                      "run": lambda job: subtitles.analyse(job, mode="pending")},
+        "subtitles_all": {"label": "Analyse all subtitles again", "touches_disks": True,
+                          "description": "Read and grade every external subtitle. Wakes all disks.",
+                          "run": lambda job: subtitles.analyse(job, mode="all")},
         "verify": {"label": "Verify all files", "touches_disks": True,
                    "description": "Check every file and folder on disk. Wakes all disks.",
                    "run": lambda job: scanner.scan(job, mode="verify", retry_missing=True)},
@@ -69,6 +75,7 @@ DEFAULTS = [
     ("Set colour info", "fix_color", {"type": "daily", "time": "05:00"}, 0),
     ("Verify all files", "verify", {"type": "weekly", "days": [6], "time": "03:00"}, 0),
     ("Verify a batch against the files", "verify_batch", {"type": "daily", "time": "02:30"}, 1),
+    ("Analyse subtitles", "subtitles", {"type": "daily", "time": "03:30"}, 1),
     ("Muxarr: pick up processed files", "muxarr_pickup", {"type": "interval", "hours": 1}, 1),
 ]
 

@@ -75,7 +75,7 @@ export default function Lab() {
       </div>
       <p className="text-sm text-zinc-500">Plays from Plex the way Plex Web does, with Curatarr's own subtitle drawn on top. Measures start and seek times.</p>
       <Picker onPick={(id) => setParams({ item: String(id) })} />
-      {itemId && <PlayerTest key={itemId} itemId={itemId} />}
+      {itemId && <PlayerTest key={itemId} itemId={itemId} initialSource={params.get('sub')} initialAt={Number(params.get('t')) || 0} />}
     </div>
   )
 }
@@ -121,7 +121,7 @@ function Picker({ onPick }: { onPick: (id: number) => void }) {
   )
 }
 
-function PlayerTest({ itemId }: { itemId: number }) {
+function PlayerTest({ itemId, initialSource, initialAt }: { itemId: number; initialSource?: string | null; initialAt?: number }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const hlsRef = useRef<Hls | null>(null)
   const sessionRef = useRef<string | null>(null)
@@ -142,7 +142,7 @@ function PlayerTest({ itemId }: { itemId: number }) {
   const [now, setNow] = useState(0)
   const [streamDuration, setStreamDuration] = useState<number | null>(null)
 
-  const [source, setSource] = useState('test')
+  const [source, setSource] = useState(initialSource || 'test')
   const [offset, setOffset] = useState(0)
   const sources = useQuery({ queryKey: ['subsources', itemId], queryFn: () => api<Source[]>(`/items/${itemId}/subtitles/sources`) })
   const cuesQ = useQuery({
@@ -388,7 +388,7 @@ function PlayerTest({ itemId }: { itemId: number }) {
             Allow HEVC {hevcSupported ? '(this browser can decode it)' : '(not supported in this browser)'}
           </label>
           <div className="mt-3 flex gap-2">
-            <button onClick={() => start()} className="flex items-center gap-1.5 rounded-md bg-amber-500 px-3 py-1.5 font-medium text-zinc-950 hover:bg-amber-400">
+            <button onClick={() => start(mode, started ? 0 : initialAt ?? 0)} className="flex items-center gap-1.5 rounded-md bg-amber-500 px-3 py-1.5 font-medium text-zinc-950 hover:bg-amber-400">
               <Play size={14} />{started ? 'Restart' : 'Play'}
             </button>
             {started && (

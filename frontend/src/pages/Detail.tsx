@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ChevronLeft, ExternalLink, FlaskConical, Layers, RefreshCcw, Wand2 } from 'lucide-react'
 import clsx from 'clsx'
@@ -13,13 +13,15 @@ import MetadataEditor from '../components/MetadataEditor'
 import FixMatch from '../components/FixMatch'
 import MediaInfo from '../components/MediaInfo'
 import Replace from '../components/Replace'
+import SubtitleTracks from '../components/SubtitleTracks'
 
-type Tab = 'overview' | 'files' | 'episodes' | 'replace' | 'activity'
+type Tab = 'overview' | 'files' | 'subtitles' | 'episodes' | 'replace' | 'activity'
 
 export default function Detail() {
   const id = Number(useParams().id)
   const { data: item, error } = useQuery({ queryKey: ['item', id], queryFn: () => api<Item>(`/items/${id}`) })
-  const [tab, setTab] = useState<Tab | null>(null)
+  const [params] = useSearchParams()
+  const [tab, setTab] = useState<Tab | null>((params.get('tab') as Tab) || null)
   const [fixing, setFixing] = useState(false)
   const scan = useMutation({ mutationFn: () => api(`/items/${id}/scan`, { method: 'POST' }) })
   const mux = useMutation({ mutationFn: () => api(`/items/${id}/muxarr`, { method: 'POST' }) })
@@ -33,8 +35,8 @@ export default function Detail() {
   const current: Tab = tab ?? (isShow ? 'episodes' : 'overview')
   const file = item.files[0]
   const tabs: [Tab, string][] = isShow
-    ? [['episodes', `Episodes (${item.episodes?.length ?? 0})`], ['overview', 'Overview'], ['replace', 'Replace'], ['activity', 'Activity']]
-    : [['overview', 'Overview'], ['files', `Media info${item.files.length > 1 ? ` (${item.files.length} files)` : ''}`], ['replace', 'Replace'], ['activity', 'Activity']]
+    ? [['episodes', `Episodes (${item.episodes?.length ?? 0})`], ['overview', 'Overview'], ['subtitles', 'Subtitles'], ['replace', 'Replace'], ['activity', 'Activity']]
+    : [['overview', 'Overview'], ['files', `Media info${item.files.length > 1 ? ` (${item.files.length} files)` : ''}`], ['subtitles', 'Subtitles'], ['replace', 'Replace'], ['activity', 'Activity']]
   const backTo = item.parent ? `/item/${item.parent.id}` : isShow ? '/series' : '/movies'
   const hasArt = !!(item.plex_art || item.parent)
 
@@ -106,6 +108,7 @@ export default function Detail() {
         {current === 'overview' && <Overview item={item} />}
         {current === 'files' && item.files.map((f) => <MediaInfo key={f.id} file={f} languages={item.languages} itemId={item.id} />)}
         {current === 'episodes' && <Episodes episodes={item.episodes ?? []} languages={item.languages} />}
+        {current === 'subtitles' && <SubtitleTracks itemId={item.id} />}
         {current === 'replace' && <Replace itemId={item.id} kind={item.kind} />}
         {current === 'activity' && <ItemActivity id={item.id} />}
       </div>

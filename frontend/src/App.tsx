@@ -11,6 +11,7 @@ import Calendar from './pages/Calendar'
 import SettingsPage from './pages/Settings'
 import { lazy, Suspense } from 'react'
 const Lab = lazy(() => import('./pages/Lab'))
+import Subtitles from './pages/Subtitles'
 import { api } from './lib/api'
 import { useLiveEvents } from './lib/live'
 
@@ -26,6 +27,7 @@ export default function App() {
         <Route path="/movies" element={<Library kind="movie" />} />
         <Route path="/series" element={<Library kind="show" />} />
         <Route path="/item/:id" element={<Detail />} />
+        <Route path="/subtitles" element={<Subtitles />} />
         <Route path="/unmatched" element={<Unmatched />} />
         <Route path="/fixes" element={<Fixes />} />
         <Route path="/automations" element={<Automations />} />

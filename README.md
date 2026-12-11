@@ -77,6 +77,12 @@ Curatarr's settings.
 - [x] **Player lab**: play any title from Plex in the browser the way Plex Web does (direct stream or transcode,
   the Plex token stays in Curatarr), with Curatarr's own subtitle drawn on top on every frame; measures start
   and seek times. The base for the subtitle review page.
+- [x] **Subtitle inventory and grades** (read only): every external text subtitle is read and graded A–F from
+  what is in it (wrong language, broken characters, ads, text written without å/ä/ö or with it missing in words,
+  OCR errors, missing spaces, unknown words against Swedish and English word lists, broken times, running past
+  the end of the video with a framerate hint, hearing-impaired tags), with examples that open the player lab at
+  that line. A Subtitles page with counts and filters, and a Subtitles tab per title. Runs daily for new and
+  changed titles only.
 - [ ] **Deep HDR read** for HDR files only: HDR10+ dynamic metadata, MaxCLL/MaxFALL, mastering display,
   Dolby Vision FEL/MEL and CM version
 - [ ] **3. Subtitles via Bazarr**: search and pick manually, download missing, sync, Bazarr mods for

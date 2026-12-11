@@ -8,7 +8,6 @@ handled by Plex too: asking for a segment far ahead makes Plex restart the trans
 Subtitles are not sent to Plex at all. The browser draws Curatarr's own cues over the video,
 so edits and offsets show at once and Plex's own subtitle timing cannot get in the way.
 """
-import json
 import time
 import uuid
 from pathlib import Path
@@ -254,27 +253,29 @@ async def stop(sid: str):
 # ---------------------------------------------------------------- subtitles for the overlay
 
 async def subtitle_sources(item_id: int) -> list[dict]:
-    """External subtitle files next to the title's video, as Curatarr last saw them."""
-    rows = await db.fetchall("SELECT id, local_path, sidecars FROM media_file WHERE item_id=? ORDER BY id", (item_id,))
-    out = []
-    for r in rows:
-        for sc in json.loads(r.get("sidecars") or "[]"):
-            if sc.get("format") in ("srt", "ass", "ssa", "vtt") and r.get("local_path"):
-                out.append({"id": f"{r['id']}:{sc['file']}", "file": sc["file"], "language": sc.get("language"),
-                            "forced": sc.get("forced"), "sdh": sc.get("sdh")})
-    return out
+    """External text subtitles next to the title's video, from the subtitle inventory."""
+    rows = await db.fetchall("SELECT media_file_id, ref, format, language, forced, sdh, grade FROM subtitle "
+                             "WHERE item_id=? AND kind='external' ORDER BY language, ref", (item_id,))
+    return [{"id": f"{r['media_file_id']}:{r['ref']}", "file": r["ref"], "language": r["language"],
+             "forced": bool(r["forced"]), "sdh": bool(r["sdh"]), "grade": r["grade"]}
+            for r in rows if (r["format"] or "") in ("srt", "ass", "ssa", "vtt")]
 
 
 async def subtitle_cues(item_id: int, source: str) -> list[dict]:
     import pysubs2
 
+    from .paths import map_path
+
     file_id, _, name = source.partition(":")
-    row = await db.fetchone("SELECT local_path, sidecars FROM media_file WHERE id=? AND item_id=?",
-                            (int(file_id), item_id))
-    known = {sc["file"] for sc in json.loads((row or {}).get("sidecars") or "[]")}
-    if not row or not row.get("local_path") or name not in known:
+    known = await db.fetchone("SELECT 1 FROM subtitle WHERE media_file_id=? AND item_id=? AND kind='external' AND ref=?",
+                              (int(file_id), item_id, name))
+    row = await db.fetchone("SELECT local_path, plex_path FROM media_file WHERE id=? AND item_id=?", (int(file_id), item_id))
+    if not known or not row:
         raise LookupError("Subtitle not found")
-    path = Path(row["local_path"]).parent / name
+    local = row.get("local_path") or map_path(row["plex_path"], await db.get_setting("path_mappings"))
+    if not local:
+        raise LookupError("The video is not reachable inside the container")
+    path = Path(local).parent / name
     raw = path.read_bytes()
     try:
         text = raw.decode("utf-8-sig")

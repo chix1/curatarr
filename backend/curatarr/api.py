@@ -895,3 +895,40 @@ async def subtitle_sources(item_id: int):
 async def subtitle_cues(item_id: int, source: str):
     from . import player
     return await _guarded(player.subtitle_cues(item_id, source))
+
+
+# ---------------------------------------------------------------- subtitles: inventory and grades
+
+@router.get("/subtitles/overview")
+async def subtitles_overview():
+    from . import subtitles
+    return await subtitles.overview()
+
+
+@router.get("/subtitles")
+async def subtitles_list(grade: str | None = None, issue: str | None = None, language: str | None = None,
+                         q: str | None = None, sort: str = "score", auto: bool = False, limit: int = 100, offset: int = 0):
+    from . import subtitles
+    grades = [g for g in (grade or "").upper() if g in "ABCDF"] or None
+    return await subtitles.listing(grade=grades, issue=issue, language=language, q=q, sort=sort, auto=auto,
+                                   limit=min(500, limit), offset=offset)
+
+
+@router.post("/subtitles/analyse")
+async def subtitles_analyse(mode: str = "pending"):
+    from . import subtitles
+    label = "Analyse all subtitles again" if mode == "all" else "Analyse subtitles"
+    return {"job_id": await jobs.start("subtitles", label, lambda job: subtitles.analyse(job, mode=mode))}
+
+
+@router.get("/items/{item_id}/subtitles")
+async def item_subtitles(item_id: int):
+    from . import subtitles
+    return await subtitles.for_item(item_id)
+
+
+@router.post("/items/{item_id}/subtitles/analyse")
+async def item_subtitles_analyse(item_id: int):
+    from . import subtitles
+    return {"job_id": await jobs.start("subtitles", "Analyse subtitles", lambda job: subtitles.analyse(job, item_id=item_id),
+                                       item_id=item_id, exclusive=False)}

@@ -175,6 +175,8 @@ async def connect() -> aiosqlite.Connection:
     await _db.execute("PRAGMA foreign_keys=ON")
     await _db.executescript(SCHEMA)
     await _migrate(_db)
+    from . import subtitles
+    await _db.executescript(subtitles.SCHEMA)
     # Jobs that were running when the container stopped cannot still be running.
     await _db.execute("UPDATE job SET status='failed', message='Interrupted by restart', "
                       "finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE status IN ('queued','running','paused')")
@@ -205,7 +207,7 @@ async def _migrate(conn):
         await conn.execute("ALTER TABLE media_file ADD COLUMN fix_note TEXT")
     for col, decl in (("verified_at", "TEXT"), ("source", "TEXT"), ("video_codec", "TEXT"), ("resolution", "TEXT"), ("dynamic_range", "TEXT"),
                       ("audio_best", "TEXT"), ("audio_langs", "TEXT NOT NULL DEFAULT ','"),
-                      ("sub_all_langs", "TEXT NOT NULL DEFAULT ','")):
+                      ("sub_all_langs", "TEXT NOT NULL DEFAULT ','"), ("subs_sig", "TEXT"), ("subs_checked_at", "TEXT")):
         if col not in cols:
             await conn.execute(f"ALTER TABLE media_file ADD COLUMN {col} {decl}")
 

@@ -31,11 +31,21 @@ def make(path: Path, *, hdr=False, codec="libx264", subs=False):
         sub.unlink()
 
 
+from subtitle_samples import samples  # noqa: E402
+
+SAMPLES = samples()
+# External subtitles with known problems, per movie (the first stays the tiny one the player lab uses).
+EXTRA_SUBS = {1: ["noaao.sv.srt", "ocr.en.srt"], 2: ["mojibake.sv.srt", "hi.en.srt", "fps.sv.2.srt"],
+              3: ["good.sv.srt", "wronglang.sv.2.srt", "cp1252.sv.3.srt"]}
+
 for i, m in enumerate(MOVIES):
     p = root / m["file"]
     make(p, hdr=(i == 2), subs=(i == 0), codec="libsvtav1" if i == 1 else "libx264")
     if i == 0:
         p.with_name(p.stem + ".sv.srt").write_text(SRT)
+    for name in EXTRA_SUBS.get(i, []):
+        sample = name.replace(".2.", ".").replace(".3.", ".")
+        p.with_name(p.stem + "." + name).write_bytes(SAMPLES[sample])
 for m in FOREIGN:
     make(root / m["file"])
 for s in SHOWS:

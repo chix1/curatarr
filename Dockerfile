@@ -8,9 +8,13 @@ RUN npm run build
 
 # --- app --------------------------------------------------------------------
 FROM python:3.13-slim
+COPY docker/build_dicts.sh /tmp/build_dicts.sh
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ffmpeg mkvtoolnix tini tzdata \
- && rm -rf /var/lib/apt/lists/*
+ && apt-get install -y --no-install-recommends hunspell-tools hunspell-sv hunspell-en-us hunspell-en-gb \
+ && sh /tmp/build_dicts.sh /usr/share/curatarr/dict \
+ && apt-get purge -y hunspell-tools hunspell-sv hunspell-en-us hunspell-en-gb && apt-get autoremove -y \
+ && rm -rf /var/lib/apt/lists/* /tmp/build_dicts.sh
 WORKDIR /app
 COPY backend/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
