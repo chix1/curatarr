@@ -22,7 +22,7 @@ from .scanner import find_sidecars, map_path
 TEXT_FORMATS = {"srt", "ass", "ssa", "vtt", "sub"}
 IMAGE_CODECS = {"pgs", "hdmv_pgs_subtitle", "vobsub", "dvd_subtitle", "dvb_subtitle", "dvdsub"}
 DICT_DIR = Path(os.environ.get("CURATARR_DICT_DIR", "/usr/share/curatarr/dict"))
-ANALYSER_VERSION = 4
+ANALYSER_VERSION = 6
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS subtitle (
@@ -245,6 +245,7 @@ def analyse_text(raw: bytes, fmt: str, language: str | None, video_duration: flo
 
     if broken:
         n_moji, moji = broken, moji_examples
+    m["fp"] = fingerprint([c[2] for c in cues])
     m.update({"words": tokens_total, "ads": n_ads, "hi": n_hi, "mojibake": n_moji, "missing_space": n_space,
               "ocr": n_ocr, "overlaps": n_overlap, "long_cues": n_long, "bad_durations": n_bad})
     known = sum(unknown.values())
@@ -313,9 +314,13 @@ def analyse_text(raw: bytes, fmt: str, language: str | None, video_duration: flo
     if n_long:
         add("long_lines", n_long, "low", False, long_cues)
     if n_hi and not forced:
+        # The goal is a regular subtitle: hearing-impaired cues count against it, but only a little,
+        # since "Clean & sync" removes them (cleanit no-sdh).
         share = n_hi / lines
         m["hi_pct"] = round(100 * share, 1)
-        add("hi", n_hi, "info", True, hi, pct=m["hi_pct"])
+        p = min(12, 3 + 100 * share)
+        score -= p; auto_penalty += p
+        add("hi", n_hi, "low", True, hi, pct=m["hi_pct"])
     if video_duration and video_duration > 600:
         if m["last"] > video_duration + 30:
             ratio = m["last"] / video_duration
@@ -331,6 +336,31 @@ def analyse_text(raw: bytes, fmt: str, language: str | None, video_duration: flo
     after = max(0, min(100, round(score + auto_penalty)))
     return {"metrics": m, "issues": issues, "score": score, "grade": grade(score), "score_after": after,
             "grade_after": grade(after), "encoding": encoding, "detected_lang": detected}
+
+
+def _norm_line(text: str) -> str:
+    text = HI_RE.sub(" ", text)
+    text = re.sub(r"<[^>]+>|\{[^}]*\}", " ", text)
+    return re.sub(r"[^\wåäö]+", " ", text.lower()).strip()
+
+
+def fingerprint(lines: list[str]) -> list[int]:
+    """Small hashes of the normalised lines (tags, HI cues and punctuation removed), to tell
+    whether two subtitles carry the same text: copies, SDH versions, re-timed versions."""
+    import zlib
+    out = set()
+    for t in lines:
+        n = _norm_line(t)
+        if len(n) > 3:
+            out.add(zlib.crc32(n.encode()) & 0xFFFFFF)
+    return sorted(out)
+
+
+def similarity(a: list[int], b: list[int]) -> float:
+    if not a or not b:
+        return 0.0
+    sa, sb = set(a), set(b)
+    return len(sa & sb) / min(len(sa), len(sb))
 
 
 def grade(score: float) -> str:
@@ -675,7 +705,7 @@ def _row(r: dict) -> dict:
                                  "error", "score", "score_after", "detected_lang", "encoding", "analysed_at", "approved_at")}
     out["forced"], out["sdh"] = bool(r["forced"]), bool(r["sdh"])
     out["band"], out["band_after"] = band(r.get("score")), band(r.get("score_after"))
-    out["metrics"] = json.loads(r.get("metrics") or "{}")
+    out["metrics"] = {k: v for k, v in json.loads(r.get("metrics") or "{}").items() if k != "fp"}
     out["issues"] = json.loads(r.get("issues") or "[]")
     out["language_name"] = language_name(r.get("language")) if r.get("language") else None
     out["format_name"] = SUB_FORMATS.get((r.get("format") or "").lower(), (r.get("format") or "?").upper())
@@ -686,6 +716,7 @@ def _row(r: dict) -> dict:
 
 
 async def for_item(item_id: int) -> list[dict]:
+    from . import subfix
     rows = await db.fetchall(
         "SELECT s.*, f.size AS file_size, f.subtitles AS file_subs, i.kind AS item_kind, i.season, i.episode, "
         "i.title AS item_title FROM subtitle s JOIN media_file f ON f.id=s.media_file_id JOIN item i ON i.id=s.item_id "
@@ -704,6 +735,12 @@ async def for_item(item_id: int) -> list[dict]:
             d["episode_label"] = f"S{(r['season'] or 0):02d}E{(r['episode'] or 0):02d}"
             d["episode_title"] = r["item_title"]
         out.append(d)
+    # Role of every track in its language slot (winner, duplicate, SDH copy, forced …), per title.
+    plans = {}
+    for d in out:
+        if d["item_id"] not in plans:
+            plans[d["item_id"]] = await subfix.plan_for_item(d["item_id"])
+        d.update(plans[d["item_id"]]["roles"].get(d["id"], {}))
     return out
 
 

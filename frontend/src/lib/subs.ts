@@ -11,6 +11,8 @@ export type SubTrack = {
   score?: number | null; score_after?: number | null; band?: Band | null; band_after?: Band | null
   detected_lang?: string | null; title?: string | null; language_name?: string | null; format_name?: string
   default?: boolean; approved_at?: string | null; approved_changed?: boolean; episode_label?: string; episode_title?: string
+  role?: 'winner' | 'duplicate' | 'sdh_copy' | 'forced' | 'alternative' | 'image' | 'unread' | 'unwanted'; slot?: string
+  same_as_winner?: number | null
   encoding?: string | null; analysed_at?: string | null
   metrics: Record<string, unknown> & { cues?: number; words?: number; unknown_pct?: number | null; aao_pct?: number | null; last?: number }
   issues: SubIssue[]
@@ -61,4 +63,16 @@ export type BazarrResult = {
   provider: string; language: string; score: number; orig_score?: number; hi: boolean; forced: boolean
   release_info: string[]; matches: string[]; dont_matches: string[]; uploader?: string; url?: string
   original_format?: string; subtitle: string
+}
+
+export type FixStep = { tool: string; what: string; changed?: number; skipped?: string; error?: string
+  offset?: number | null; scale?: number | null; applied?: boolean; reference?: string; trusted?: boolean; note?: string }
+export type SubFix = {
+  id: number; subtitle_id: number; status: 'pending' | 'applied'; created_at: string; target_name?: string
+  message?: string | null; score_before?: number | null; score_after?: number | null; backup?: string | null
+  steps: FixStep[]; changes: { t: number; old: string | null; new: string | null }[]
+}
+export const ROLE_LABEL: Record<string, string> = {
+  duplicate: 'Same text as the chosen one', sdh_copy: 'SDH version of the chosen one', forced: 'Forced (not needed)',
+  alternative: 'Alternative', image: 'Image subtitle', unread: 'Embedded, not read yet', unwanted: 'Language not wanted',
 }

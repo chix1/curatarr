@@ -89,8 +89,17 @@ Curatarr's settings.
   and checks every hour that locks are still in place.
 - [x] **Bazarr per title**: what Bazarr knows and why it will or won't replace a subtitle, its history with scores,
   automatic search per language, and manual search with Bazarr's scores and matches, then download.
-- [ ] **Subtitle fixes and test bench**: run subcleaner, Subtitle Edit and Bazarr's mods on a copy, compare tools on
-  your own subtitles, show before/after and save only what you accept
+- [x] **One subtitle per language**: all tracks of a language (external, embedded, SDH, forced) are candidates; copies
+  of the same text are recognised, and one is chosen (approved, regular over SDH over forced, score, embedded text
+  over external). The rest is folded away under the chosen one.
+- [x] **Clean & sync with established tools**, on a copy: subcleaner (ads; downloaded into /config on request, it has
+  no licence to ship), cleanit (OCR errors in English, tidy-up, hearing-impaired cues, styling), ffsubsync (timing and
+  framerate against an embedded subtitle of the same file; any language works, it compares timing only). Each step's
+  changes are listed, the proposal can be played in the lab, and saving keeps the original in /config/backup (undo).
+  Bazarr and Plex are told about the new file.
+- [ ] **Clean-up**: remove the extra subtitles once a language is approved (via Bazarr), and have Muxarr drop the
+  embedded ones
+- [ ] **Translation** of approved English to Swedish where none exists (Lingarr, approved by hand)
 - [ ] **Deep HDR read** for HDR files only: HDR10+ dynamic metadata, MaxCLL/MaxFALL, mastering display,
   Dolby Vision FEL/MEL and CM version
 - [ ] **3. Subtitles via Bazarr**: search and pick manually, download missing, sync, Bazarr mods for

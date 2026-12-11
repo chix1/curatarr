@@ -5,3 +5,5 @@ aiosqlite==0.22.1
 websockets==17.4
 pysubs2==1.9.1
 ftfy==6.3.1
+ffsubsync==0.5.1
+cleanit==0.5.1

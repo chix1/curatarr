@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Copy, Plus, RefreshCcw, ScanLine, Trash2, X } from 'lucide-react'
 import clsx from 'clsx'
 import { api, timeAgo, type Connection, type Settings } from '../lib/api'
@@ -23,6 +23,7 @@ export default function SettingsPage() {
       <Connections />
       <LibrarySettings />
       <Actions />
+      <SubtitleTools />
       <Webhooks />
     </div>
   )
@@ -220,6 +221,35 @@ function Actions() {
         </button>
         {(sync.error || scan.error) && <span className="self-center text-sm text-red-300">{((sync.error || scan.error) as Error).message}</span>}
       </div>
+    </Section>
+  )
+}
+
+function SubtitleTools() {
+  const qc = useQueryClient()
+  const tools = useQuery({ queryKey: ['tools'], queryFn: () => api<Record<string, { installed: boolean; what: string; note?: string }>>('/tools') })
+  const install = useMutation({
+    mutationFn: () => api('/tools/subcleaner/install', { method: 'POST' }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['tools'] }),
+  })
+  return (
+    <Section title="Subtitle tools" hint="Used by “Clean & sync” on a copy of a subtitle; nothing is written until you save it.">
+      <div className="divide-y divide-zinc-800 rounded-xl border border-zinc-800 bg-zinc-900/50">
+        {Object.entries(tools.data ?? {}).map(([name, t]) => (
+          <div key={name} className="flex items-center gap-3 px-4 py-2.5 text-sm">
+            <span className="w-24 font-medium text-zinc-200">{name}</span>
+            <span className="flex-1 text-zinc-400">{t.what}{t.note && !t.installed ? <span className="block text-xs text-zinc-500">{t.note}</span> : null}</span>
+            {t.installed ? <span className="text-xs text-emerald-400">Ready</span>
+              : name === 'subcleaner' ? (
+                <button onClick={() => install.mutate()} disabled={install.isPending}
+                  className="rounded-md border border-zinc-700 px-2.5 py-1 text-xs text-zinc-200 hover:border-zinc-500">
+                  {install.isPending ? 'Downloading…' : 'Download'}
+                </button>
+              ) : <span className="text-xs text-red-300">Missing</span>}
+          </div>
+        ))}
+      </div>
+      {install.isError && <p className="mt-2 text-sm text-red-300">{(install.error as Error).message}</p>}
     </Section>
   )
 }

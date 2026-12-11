@@ -266,6 +266,10 @@ async def subtitle_sources(item_id: int) -> list[dict]:
             label = f"Embedded {(r['language'] or '??').upper()}{' forced' if r['forced'] else ''}{' SDH' if r['sdh'] else ''} (track {int(r['ref']) + 1})"
             out.append({"id": f"{r['media_file_id']}:emb:{r['ref']}", "file": label, "language": r["language"],
                         "forced": bool(r["forced"]), "sdh": bool(r["sdh"]), "score": r["score"], "kind": "embedded"})
+    for f in await db.fetchall("SELECT f.id, s.media_file_id, s.language FROM subfix f JOIN subtitle s ON s.id=f.subtitle_id "
+                               "WHERE f.item_id=? AND f.status='pending' ORDER BY f.id DESC", (item_id,)):
+        out.insert(0, {"id": f"{f['media_file_id']}:prop:{f['id']}", "file": f"Proposal {(f['language'] or '').upper()} (not saved yet)",
+                       "language": f["language"], "forced": False, "sdh": False, "score": None, "kind": "proposal"})
     return out
 
 
@@ -275,7 +279,12 @@ async def subtitle_cues(item_id: int, source: str) -> list[dict]:
     from .paths import map_path
 
     file_id, _, name = source.partition(":")
-    if name.startswith("emb:"):
+    if name.startswith("prop:"):
+        fix = await db.fetchone("SELECT path FROM subfix WHERE id=? AND item_id=?", (int(name[5:]), item_id))
+        if not fix or not fix["path"] or not Path(fix["path"]).exists():
+            raise LookupError("This proposal is gone")
+        path = Path(fix["path"])
+    elif name.startswith("emb:"):
         sub = await db.fetchone("SELECT cache_path FROM subtitle WHERE media_file_id=? AND item_id=? AND kind='embedded' AND ref=?",
                                 (int(file_id), item_id, name[4:]))
         if not sub or not sub["cache_path"] or not Path(sub["cache_path"]).exists():

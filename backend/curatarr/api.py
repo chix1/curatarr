@@ -996,3 +996,53 @@ async def item_bazarr_manual_download(item_id: int, body: dict = Body()):
     if not body.get("provider") or not body.get("subtitle"):
         raise HTTPException(422, "provider and subtitle required")
     return await _bazarr(bazarr.manual_download(item_id, body))
+
+
+# ---------------------------------------------------------------- subtitle slots, fixes and tools
+
+@router.get("/items/{item_id}/subtitles/plan")
+async def item_subtitle_plan(item_id: int):
+    from . import subfix
+    return await subfix.plan_for_item(item_id)
+
+
+@router.post("/subtitles/{sub_id}/fix")
+async def subtitle_fix(sub_id: int):
+    from . import subfix
+    row = await db.fetchone("SELECT item_id FROM subtitle WHERE id=?", (sub_id,))
+    if not row:
+        raise HTTPException(404, "Subtitle not found")
+    return {"job_id": await jobs.start("subfix", "Clean and sync a subtitle", lambda job: subfix.propose(job, sub_id),
+                                       item_id=row["item_id"], exclusive=False)}
+
+
+@router.get("/items/{item_id}/subtitles/proposals")
+async def item_subtitle_proposals(item_id: int):
+    from . import subfix
+    return await subfix.proposals_for_item(item_id)
+
+
+@router.post("/subfix/{fix_id}/{action}")
+async def subfix_action(fix_id: int, action: str):
+    from . import subfix
+    fn = {"apply": subfix.apply, "reject": subfix.reject, "undo": subfix.undo}.get(action)
+    if not fn:
+        raise HTTPException(404, "Unknown action")
+    return await _guarded(fn(fix_id))
+
+
+@router.get("/tools")
+async def tools_status():
+    from . import subfix
+    return subfix.tools()
+
+
+@router.post("/tools/subcleaner/install")
+async def tools_install_subcleaner():
+    import httpx
+
+    from . import subfix
+    try:
+        return await subfix.install_subcleaner()
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"Could not download subcleaner from GitHub: {exc}") from exc

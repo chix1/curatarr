@@ -2,9 +2,9 @@ import { Fragment, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import clsx from 'clsx'
-import { Check, Download, HardDrive, Lock, Play, RefreshCcw, Search, Unlock } from 'lucide-react'
+import { Check, Download, HardDrive, Lock, Play, RefreshCcw, Search, Sparkles, Undo2, Unlock, X } from 'lucide-react'
 import { api } from '../lib/api'
-import { ISSUE_ORDER, fmtTime, issueText, type BazarrResult, type BazarrStatus, type SubOverview, type SubTrack } from '../lib/subs'
+import { ISSUE_ORDER, ROLE_LABEL, fmtTime, issueText, type BazarrResult, type BazarrStatus, type SubFix, type SubOverview, type SubTrack } from '../lib/subs'
 import { Badge } from './Badges'
 import { ScorePill } from './SubtitleGrade'
 
@@ -29,11 +29,24 @@ export default function SubtitleTracks({ itemId, kind, languages, subLangs }:
       api<{ lock?: { locked: boolean; error?: string } | null }>(`/subtitles/${id}/approve`, { method: 'POST', json: { approved } }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['item-subs', itemId] }); qc.invalidateQueries({ queryKey: ['bazarr', itemId] }) },
   })
+  const fixes = useQuery({ queryKey: ['subfix', itemId], queryFn: () => api<SubFix[]>(`/items/${itemId}/subtitles/proposals`) })
+  const fix = useMutation({ mutationFn: (id: number) => api<{ job_id: number }>(`/subtitles/${id}/fix`, { method: 'POST' }) })
+  const fixAction = useMutation({
+    mutationFn: ({ id, action }: { id: number; action: 'apply' | 'reject' | 'undo' }) => api(`/subfix/${id}/${action}`, { method: 'POST' }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['subfix', itemId] }); qc.invalidateQueries({ queryKey: ['item-subs', itemId] }) },
+  })
+  const fixFor = (id: number) => (fixes.data ?? []).find((f) => f.subtitle_id === id)
+  const [shown, setShown] = useState<Set<string>>(new Set())
   const [open, setOpen] = useState<Set<number>>(new Set())
   const toggle = (id: number) => setOpen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n })
 
   const labels = ov.data?.labels ?? {}
-  const list = tracks.data ?? []
+  const all = tracks.data ?? []
+  // Winner first in each language slot; the rest of that language follows and is folded away.
+  const groupKey = (t: SubTrack) => `${t.item_id}:${t.slot ?? t.language ?? '?'}`
+  const order = (t: SubTrack) => (t.role === 'winner' ? 0 : t.role === 'alternative' ? 1 : t.role === 'unread' ? 2 : 3)
+  const list = [...all].sort((a, b) => (a.episode_label ?? '').localeCompare(b.episode_label ?? '') || groupKey(a).localeCompare(groupKey(b)) || order(a) - order(b))
+  const extras = (key: string) => list.filter((t) => groupKey(t) === key && t.role !== 'winner')
   const unread = list.filter((t) => t.kind === 'embedded' && (t.status === 'embedded' || t.status === 'error')).length
   const analysing = again.isPending || isRunning(again.data?.job_id)
   const reading = embedded.isPending || isRunning(embedded.data?.job_id)
@@ -86,9 +99,16 @@ export default function SubtitleTracks({ itemId, kind, languages, subLangs }:
                     : serious.length ? <span className="text-zinc-300">{serious.slice(0, 2).map((i) => issueText(i, labels)).join(' · ')}{serious.length > 2 ? ` · +${serious.length - 2}` : ''}</span>
                     : <span className="text-emerald-400/80">No problems found</span>
                   const isOpen = open.has(t.id)
+                  const key = groupKey(t)
+                  const isWinner = t.role === 'winner'
+                  if (!isWinner && t.role && !shown.has(key) && list.some((x) => groupKey(x) === key && x.role === 'winner')) return null
+                  const more = isWinner ? extras(key) : []
+                  const fx = fixFor(t.id)
+                  const fixing = fix.isPending && fix.variables === t.id || isRunning(fix.data && fix.variables === t.id ? fix.data.job_id : undefined)
+                  const canFix = isWinner && (t.kind === 'external' ? t.status === 'ok' : t.status === 'ok')
                   return (
                     <Fragment key={t.id}>
-                      <tr className={clsx(isOpen && 'bg-zinc-900/60')}>
+                      <tr className={clsx(isOpen && 'bg-zinc-900/60', !isWinner && t.role && 'opacity-60')}>
                         {isShow && <td className="py-1.5 pr-3 align-top font-mono text-xs text-zinc-400">{t.episode_label}</td>}
                         <td className="py-1.5 pr-3 align-top"><ScorePill score={t.status === 'ok' ? t.score : null} after={t.score_after} size="sm" /></td>
                         <td className="py-1.5 pr-3 align-top text-zinc-300">{t.language ? t.language_name : <span className="text-red-300">Unknown</span>}</td>
@@ -100,9 +120,19 @@ export default function SubtitleTracks({ itemId, kind, languages, subLangs }:
                         <td className="max-w-[18rem] truncate py-1.5 pr-3 align-top">
                           {t.kind === 'external' ? <span className="font-mono text-xs text-zinc-400" title={t.ref}>{t.ref}</span> : <span className="text-zinc-400">{t.title}</span>}
                         </td>
-                        <td className="py-1.5 pr-3 align-top text-xs">{findings}</td>
+                        <td className="py-1.5 pr-3 align-top text-xs">
+                          {!isWinner && t.role && <div className="text-zinc-400">{ROLE_LABEL[t.role] ?? t.role}{t.same_as_winner != null && t.role === 'alternative' ? ` · ${Math.round(t.same_as_winner * 100)}% same text` : ''}</div>}
+                          {findings}
+                        </td>
                         <td className="whitespace-nowrap py-1.5 align-top">
                           <div className="flex items-center justify-end gap-3 text-xs">
+                            {canFix && !fx && (
+                              <button onClick={() => fix.mutate(t.id)} disabled={fixing}
+                                title="Run subcleaner, cleanit and ffsubsync on a copy and show what they would change"
+                                className="flex items-center gap-1 rounded border border-amber-500/40 px-1.5 py-0.5 text-amber-200 hover:border-amber-400">
+                                <Sparkles size={12} className={clsx(fixing && 'animate-pulse')} />{fixing ? 'Working…' : 'Clean & sync'}
+                              </button>
+                            )}
                             {(issues.length > 0 || t.status === 'ok') && (
                               <button onClick={() => toggle(t.id)} className="text-zinc-400 hover:text-zinc-100">{isOpen ? 'Hide' : 'Details'}</button>
                             )}
@@ -126,6 +156,25 @@ export default function SubtitleTracks({ itemId, kind, languages, subLangs }:
                         <tr className="bg-zinc-900/60">
                           <td colSpan={head.length} className="px-3 pb-3 pt-1">
                             <Details t={t} labels={labels} lab={lab} issues={issues} />
+                          </td>
+                        </tr>
+                      )}
+                      {fx && (
+                        <tr>
+                          <td colSpan={head.length} className="px-3 pb-3 pt-1">
+                            <Proposal fx={fx} labUrl={`/lab?item=${t.item_id}&sub=${encodeURIComponent(`${t.media_file_id}:prop:${fx.id}`)}`}
+                              busy={fixAction.isPending} onAction={(action) => fixAction.mutate({ id: fx.id, action })}
+                              onRedo={() => fix.mutate(t.id)} />
+                          </td>
+                        </tr>
+                      )}
+                      {more.length > 0 && (
+                        <tr>
+                          <td colSpan={head.length} className="pb-1.5 pl-3">
+                            <button onClick={() => setShown((sh) => { const n = new Set(sh); if (n.has(key)) n.delete(key); else n.add(key); return n })}
+                              className="text-xs text-zinc-500 hover:text-zinc-200">
+                              {shown.has(key) ? 'Hide the others' : `${more.length} more ${t.language_name ?? ''}: ${summarise(more)}`}
+                            </button>
                           </td>
                         </tr>
                       )}
@@ -172,6 +221,76 @@ function Details({ t, labels, lab, issues }: { t: SubTrack; labels: Record<strin
           )}
         </div>
       ))}
+    </div>
+  )
+}
+
+function summarise(rows: SubTrack[]): string {
+  const c: Record<string, number> = {}
+  rows.forEach((r) => { const l = (ROLE_LABEL[r.role ?? ''] ?? r.role ?? '').toLowerCase(); c[l] = (c[l] ?? 0) + 1 })
+  return Object.entries(c).map(([l, n]) => (n > 1 ? `${n}× ${l}` : l)).join(', ')
+}
+
+function Proposal({ fx, labUrl, busy, onAction, onRedo }:
+  { fx: SubFix; labUrl: string; busy: boolean; onAction: (a: 'apply' | 'reject' | 'undo') => void; onRedo: () => void }) {
+  const [all, setAll] = useState(false)
+  const shown = all ? fx.changes : fx.changes.slice(0, 12)
+  const pending = fx.status === 'pending'
+  return (
+    <div className={clsx('rounded-lg border p-3', pending ? 'border-amber-500/30 bg-amber-500/5' : 'border-emerald-500/30 bg-emerald-500/5')}>
+      <div className="flex flex-wrap items-center gap-3 text-sm">
+        <span className={pending ? 'font-medium text-amber-200' : 'font-medium text-emerald-300'}>
+          {pending ? 'Proposal' : `Saved as ${fx.target_name}`}
+        </span>
+        {fx.score_before != null && fx.score_after != null && <span className="text-xs text-zinc-400">score {fx.score_before} → {fx.score_after}</span>}
+        {fx.message && <span className="text-xs text-zinc-400">{fx.message}</span>}
+        <div className="ml-auto flex items-center gap-2 text-xs">
+          {pending ? (
+            <>
+              <Link to={labUrl} className="flex items-center gap-1 rounded border border-zinc-700 px-2 py-1 text-zinc-300 hover:border-zinc-500"><Play size={12} />Check in lab</Link>
+              <button onClick={() => onAction('reject')} disabled={busy} className="flex items-center gap-1 rounded border border-zinc-700 px-2 py-1 text-zinc-300 hover:border-zinc-500"><X size={12} />Discard</button>
+              <button onClick={() => onAction('apply')} disabled={busy} className="flex items-center gap-1 rounded bg-amber-500 px-2.5 py-1 font-medium text-zinc-950 hover:bg-amber-400">
+                <Check size={12} />Save {fx.target_name}
+              </button>
+            </>
+          ) : (
+            <>
+              <button onClick={onRedo} className="flex items-center gap-1 rounded border border-zinc-700 px-2 py-1 text-zinc-300 hover:border-zinc-500"><Sparkles size={12} />Run again</button>
+              <button onClick={() => onAction('undo')} disabled={busy} className="flex items-center gap-1 rounded border border-zinc-700 px-2 py-1 text-zinc-300 hover:border-zinc-500"><Undo2 size={12} />Undo</button>
+            </>
+          )}
+        </div>
+      </div>
+      <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs">
+        {fx.steps.map((st, i) => (
+          <span key={i} className="text-zinc-400">
+            <span className="font-medium text-zinc-200">{st.tool}</span>{' '}
+            {st.skipped ? <span className="text-zinc-500">skipped: {st.skipped}</span>
+              : st.error ? <span className="text-red-300">failed</span>
+              : st.tool === 'ffsubsync' ? (st.applied ? <span className="text-amber-200">moved {st.offset} s{st.scale && st.scale !== 1 ? `, framerate ×${st.scale}` : ''} to match the {st.reference}</span>
+                : <span>{st.note ?? `in sync with the ${st.reference}`}{st.offset ? ` (${st.offset} s)` : ''}</span>)
+              : `${st.changed ?? 0} line${st.changed === 1 ? '' : 's'}`}
+          </span>
+        ))}
+      </div>
+      {fx.changes.length > 0 && (
+        <div className="mt-2 space-y-0.5 text-xs">
+          {shown.map((c, i) => (
+            <div key={i} className="grid grid-cols-[4rem_minmax(0,1fr)] gap-3">
+              <span className="font-mono text-zinc-500">{fmtTime(c.t)}</span>
+              <span>
+                {c.old != null && <span className="text-red-300/80 line-through decoration-red-400/50">{c.old}</span>}
+                {c.old != null && c.new != null && <span className="text-zinc-600"> → </span>}
+                {c.new != null && <span className="text-emerald-300">{c.new}</span>}
+                {c.new == null && <span className="ml-2 text-zinc-500">removed</span>}
+              </span>
+            </div>
+          ))}
+          {fx.changes.length > 12 && (
+            <button onClick={() => setAll(!all)} className="text-zinc-500 hover:text-zinc-200">{all ? 'Show fewer' : `Show all ${fx.changes.length} changes`}</button>
+          )}
+        </div>
+      )}
     </div>
   )
 }
