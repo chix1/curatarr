@@ -203,7 +203,7 @@ async def put_settings(body: dict = Body()):
     if after["plex_excluded_sections"] != before["plex_excluded_sections"] and await library.plex_connection():
         await jobs.start("sync", "Library sync", library.full_sync)
     elif after["path_mappings"] != before["path_mappings"] and after["path_mappings"]:
-        await jobs.start("scan", "File scan", scanner.scan)
+        await jobs.start("scan", "File scan", lambda job: scanner.scan(job, retry_missing=True))
     return after
 
 
@@ -384,9 +384,11 @@ async def start_sync():
 
 
 @router.post("/scan")
-async def start_scan(force: bool = False):
-    return {"job_id": await jobs.start("scan", "Full file scan" if force else "File scan",
-                                       lambda job: scanner.scan(job, force=force))}
+async def start_scan(mode: str = "pending"):
+    if mode not in ("pending", "verify", "force"):
+        raise HTTPException(422, "mode must be pending, verify or force")
+    title = {"pending": "File scan", "verify": "Verify all files", "force": "Read all files again"}[mode]
+    return {"job_id": await jobs.start("scan", title, lambda job: scanner.scan(job, mode=mode, retry_missing=True))}
 
 
 @router.post("/items/{item_id}/scan")
@@ -398,7 +400,7 @@ async def scan_item(item_id: int):
     if item["kind"] == "show":
         ids = [r["id"] for r in await db.fetchall("SELECT id FROM item WHERE parent_id=?", (item_id,))]
     job_id = await jobs.start(f"scan:{item_id}", f"Scan “{item['title']}”",
-                              lambda job: scanner.scan(job, item_ids=ids, force=True), item_id=item_id)
+                              lambda job: scanner.scan(job, item_ids=ids, mode="force"), item_id=item_id)
     return {"job_id": job_id}
 
 

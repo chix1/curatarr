@@ -82,8 +82,9 @@ async def upsert_item(row: dict, kind: str, section: str, parent_id=None, sync_i
                     paths.append((part["file"], part.get("size")))
         for path, size in paths:
             await db.execute_nocommit(
-                "INSERT INTO media_file(item_id, plex_path) VALUES (?,?) ON CONFLICT(item_id, plex_path) DO NOTHING",
-                (item_id, path))
+                "INSERT INTO media_file(item_id, plex_path, plex_size) VALUES (?,?,?) "
+                "ON CONFLICT(item_id, plex_path) DO UPDATE SET plex_size=excluded.plex_size",
+                (item_id, path, size))
         if paths:
             marks = ",".join("?" * len(paths))
             await db.execute_nocommit(f"DELETE FROM media_file WHERE item_id=? AND plex_path NOT IN ({marks})",
@@ -256,8 +257,8 @@ async def full_sync(job: jobs.Job):
     events.library_changed()
     # Follow up with the incremental technical scan.
     from . import scanner
-    await job.message("Scanning files")
-    await scanner.scan(job)
+    await job.message("Reading new and changed files")
+    await scanner.scan(job, mode="pending")
     return f"{counts['movie']} movies, {counts['show']} series, {counts['episode']} episodes"
 
 
@@ -296,6 +297,7 @@ async def refresh_plex_item(rating_key: str):
     mappings = await db.get_setting("path_mappings")
     for f in await db.fetchall("SELECT * FROM media_file WHERE item_id=?", (item_id,)):
         await scanner.probe_file(f, mappings)
+    await db.commit()
     events.item_changed(item_id, kind)
     events.library_changed()
 

@@ -12,6 +12,18 @@ export function useLiveEvents() {
     let es: EventSource | null = null
     let retry: number | undefined
     let wasConnected = false
+    // Coalesce bursts (a scan can report many changes per second) into one refetch.
+    const pending = new Set<string>()
+    let timer: number | undefined
+    const invalidate = (...keys: string[]) => {
+      keys.forEach((k) => pending.add(k))
+      if (timer) return
+      timer = window.setTimeout(() => {
+        timer = undefined
+        for (const k of pending) qc.invalidateQueries({ queryKey: JSON.parse(k) })
+        pending.clear()
+      }, 1000)
+    }
 
     const open = () => {
       es = new EventSource('/api/events')
@@ -30,14 +42,11 @@ export function useLiveEvents() {
       es.addEventListener('activity', (e) => onActivity(qc, JSON.parse((e as MessageEvent).data)))
       es.addEventListener('item', (e) => {
         const { id } = JSON.parse((e as MessageEvent).data)
-        if (id) qc.invalidateQueries({ queryKey: ['item', id] })
-        qc.invalidateQueries({ queryKey: ['items'] })
+        if (id) invalidate(JSON.stringify(['item', id]))
+        invalidate('["items"]')
       })
       es.addEventListener('library', () => {
-        qc.invalidateQueries({ queryKey: ['plex-sections'] })
-        qc.invalidateQueries({ queryKey: ['items'] })
-        qc.invalidateQueries({ queryKey: ['item'] })
-        qc.invalidateQueries({ queryKey: ['stats'] })
+        invalidate('["plex-sections"]', '["items"]', '["item"]', '["stats"]')
       })
       es.addEventListener('connections', () => {
         qc.invalidateQueries({ queryKey: ['connections'] })
@@ -51,7 +60,7 @@ export function useLiveEvents() {
       })
     }
     open()
-    return () => { window.clearTimeout(retry); es?.close() }
+    return () => { window.clearTimeout(retry); window.clearTimeout(timer); es?.close() }
   }, [qc])
 
   return connected

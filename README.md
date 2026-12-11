@@ -38,8 +38,9 @@ Curatarr's settings.
 
 - **Plex is the library.** Movies, series and episodes are imported from Plex with their TMDB, IMDb and
   TVDB ids. Radarr movies are linked by TMDB id, Sonarr series by TVDB id.
-- **Scanning is incremental.** ffprobe reads video, audio and subtitle tracks plus external subtitle
-  files. A file is only read again when its size or modification time changes.
+- **Disks stay asleep.** ffprobe reads video, audio and subtitle tracks plus external subtitle files
+  once. After that a file is only read when Plex, Radarr or Sonarr report it as new or changed; the
+  periodic sync talks to their APIs only. *Verify all files* checks everything on request.
 - **Live everywhere.** Plex's notification socket, Radarr/Sonarr webhooks and Curatarr's own jobs push
   changes to the browser over Server-Sent Events. There are no refresh buttons.
 - **Nothing is a black box.** Every request to another program is logged with method, path, status and

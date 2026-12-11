@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS media_file (
     plex_path   TEXT NOT NULL,
     local_path  TEXT,
     size        INTEGER,
+    plex_size   INTEGER,                 -- size as Plex reports it; a change means "read me again"
     mtime       REAL,
     container   TEXT,
     duration    REAL,
@@ -166,11 +167,20 @@ async def connect() -> aiosqlite.Connection:
     await _db.execute("PRAGMA journal_mode=WAL")
     await _db.execute("PRAGMA foreign_keys=ON")
     await _db.executescript(SCHEMA)
+    await _migrate(_db)
     # Jobs that were running when the container stopped cannot still be running.
     await _db.execute("UPDATE job SET status='failed', message='Interrupted by restart', "
                       "finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE status IN ('queued','running')")
     await _db.commit()
     return _db
+
+
+async def _migrate(conn):
+    """Add columns introduced after a database was created."""
+    async with conn.execute("PRAGMA table_info(media_file)") as cur:
+        cols = {r[1] for r in await cur.fetchall()}
+    if "plex_size" not in cols:
+        await conn.execute("ALTER TABLE media_file ADD COLUMN plex_size INTEGER")
 
 
 async def close():

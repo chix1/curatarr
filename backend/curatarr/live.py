@@ -81,10 +81,13 @@ async def scheduler():
     # Linking is one cheap request per Radarr/Sonarr, so refresh it on every start.
     if await library.connections("radarr") or await library.connections("sonarr"):
         await jobs.start("link", "Link Radarr/Sonarr", library.link_job)
-    # Files imported but never reachable: try to find the path mapping on our own.
-    if not await db.get_setting("path_mappings") and await db.fetchone("SELECT 1 FROM media_file LIMIT 1"):
+    # Finish a first read that was interrupted (e.g. by an update), or find the path mapping.
+    # Only files never read before are touched.
+    unread = await db.fetchone("SELECT 1 FROM media_file WHERE probe_status IS NULL LIMIT 1")
+    no_mapping = not await db.get_setting("path_mappings")
+    if unread or (no_mapping and await db.fetchone("SELECT 1 FROM media_file LIMIT 1")):
         from . import scanner
-        await jobs.start("scan", "File scan", scanner.scan)
+        await jobs.start("scan", "File scan", lambda job: scanner.scan(job, retry_missing=no_mapping))
     while True:
         hours = max(float(await db.get_setting("sync_interval_hours") or 6), 0.25)
         last = await db.fetchone("SELECT (julianday('now') - julianday(max(started_at))) * 24 AS age "

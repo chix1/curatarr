@@ -202,16 +202,16 @@ function LibrarySettings() {
 
 function Actions() {
   const sync = useMutation({ mutationFn: () => api('/sync', { method: 'POST' }) })
-  const scan = useMutation({ mutationFn: () => api('/scan?force=true', { method: 'POST' }) })
+  const scan = useMutation({ mutationFn: () => api('/scan?mode=verify', { method: 'POST' }) })
   return (
-    <Section title="Library actions" hint="Changes from Plex arrive live. These run everything from scratch.">
+    <Section title="Library actions" hint="New and changed files are read when Plex, Radarr or Sonarr report them, so disks are only woken when needed.">
       <div className="flex flex-wrap gap-3">
         <button onClick={() => sync.mutate()} className={clsx(btn, 'border border-zinc-700 bg-zinc-900 hover:border-zinc-500')}>
           <RefreshCcw size={15} />Sync library now
         </button>
-        <button onClick={() => confirm('Read every file again with ffprobe? This can take a while on a large library.') && scan.mutate()}
+        <button onClick={() => confirm('Check every file and folder on disk? This wakes all disks and can take a while.') && scan.mutate()}
           className={clsx(btn, 'border border-zinc-700 bg-zinc-900 hover:border-zinc-500')}>
-          <ScanLine size={15} />Rescan all files
+          <ScanLine size={15} />Verify all files
         </button>
         {(sync.error || scan.error) && <span className="self-center text-sm text-red-300">{((sync.error || scan.error) as Error).message}</span>}
       </div>

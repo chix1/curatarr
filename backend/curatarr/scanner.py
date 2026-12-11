@@ -1,10 +1,16 @@
 """Technical scan with ffprobe: video, audio and subtitle tracks plus external subtitle files.
 
-Incremental: a file is only probed again when its size or modification time changed.
+Disk friendly. Three modes:
+- pending: only files that are new, or whose size Plex reports as changed. No other file or
+  folder is touched, so sleeping disks stay asleep. Used by the periodic sync.
+- verify:  stat every file and list every folder; ffprobe what changed. On request only.
+- force:   ffprobe every file. On request only.
+Live changes (Plex notifications, webhooks) probe just the affected item.
 """
 import asyncio
 import json
 import os
+import time
 from pathlib import Path
 
 from . import db, events, jobs, languages
@@ -122,7 +128,7 @@ async def probe_file(row: dict, mappings, *, force=False, job_id=None) -> str:
     local = map_path(row["plex_path"], mappings)
     if not local or not os.path.exists(local):
         if row.get("probe_status") != "missing" or row.get("local_path") != local:
-            await db.execute("UPDATE media_file SET local_path=?, probe_status='missing', probe_error=? WHERE id=?",
+            await db.execute_nocommit("UPDATE media_file SET local_path=?, probe_status='missing', probe_error=? WHERE id=?",
                              (local, "File not reachable inside the container – check path mappings", row["id"]))
         return "missing"
     st = os.stat(local)
@@ -134,19 +140,19 @@ async def probe_file(row: dict, mappings, *, force=False, job_id=None) -> str:
         old = json.loads(row.get("sidecars") or "[]")
         if old != sidecars:
             subs = json.loads(row.get("subtitles") or "[]")
-            await db.execute("UPDATE media_file SET sidecars=?, sub_langs=? WHERE id=?",
+            await db.execute_nocommit("UPDATE media_file SET sidecars=?, sub_langs=? WHERE id=?",
                              (json.dumps(sidecars), _langs_col(subs, sidecars), row["id"]))
             return "probed"
         return "unchanged"
     try:
         info = parse_probe(await ffprobe(local))
     except Exception as exc:  # noqa: BLE001
-        await db.execute("UPDATE media_file SET local_path=?, probe_status='error', probe_error=?, "
+        await db.execute_nocommit("UPDATE media_file SET local_path=?, probe_status='error', probe_error=?, "
                          "probed_at=datetime('now') WHERE id=?", (local, str(exc), row["id"]))
         await events.log("ffprobe", f"Could not read {Path(local).name}: {exc}", level="error",
                          item_id=row["item_id"], job_id=job_id)
         return "error"
-    await db.execute(
+    await db.execute_nocommit(
         "UPDATE media_file SET local_path=?, size=?, mtime=?, container=?, duration=?, video=?, audio=?, "
         "subtitles=?, sidecars=?, sub_langs=?, probe_status='ok', probe_error=NULL, probed_at=datetime('now') "
         "WHERE id=?",
@@ -161,7 +167,8 @@ def _langs_col(subtitles, sidecars):
     return "," + ",".join(langs) + "," if langs else ","
 
 
-async def scan(job: jobs.Job, *, item_ids=None, force=False):
+async def scan(job: jobs.Job, *, item_ids=None, mode="pending", retry_missing=False):
+    """mode: pending | verify | force (see module docstring)."""
     mappings = await db.get_setting("path_mappings")
     if not mappings and not item_ids:
         from . import pathdetect
@@ -169,20 +176,29 @@ async def scan(job: jobs.Job, *, item_ids=None, force=False):
         found = await pathdetect.detect()
         if found["mappings"]:
             mappings = found["mappings"]
+            retry_missing = True
             await db.set_setting("path_mappings", mappings)
             events.publish("settings", {})
             await job.log("curatarr", "Detected path mapping automatically: " + ", ".join(
                 f"{m['from']} → {m['to']}" for m in mappings)
                 + f" ({found['resolved']} of {found['checked']} sampled files found)", level="success")
     workers = max(1, int(await db.get_setting("scan_workers") or 2))
-    sql = "SELECT * FROM media_file"
-    params: tuple = ()
+    where, params = [], []
     if item_ids:
-        sql += f" WHERE item_id IN ({','.join('?' * len(item_ids))})"
-        params = tuple(item_ids)
-    rows = await db.fetchall(sql, params)
+        where.append(f"item_id IN ({','.join('?' * len(item_ids))})")
+        params += list(item_ids)
+    if mode == "pending":
+        states = ["probe_status IS NULL", "(plex_size IS NOT NULL AND size IS NOT NULL AND plex_size<>size)"]
+        if retry_missing:
+            states.append("probe_status IN ('missing','error')")
+        where.append("(" + " OR ".join(states) + ")")
+    rows = await db.fetchall(f"SELECT * FROM media_file WHERE {' AND '.join(where) or '1'}", tuple(params))
+    force = mode == "force"
     await job.set_total(len(rows))
+    if not rows:
+        return "Nothing new to read"
     counts = {"probed": 0, "unchanged": 0, "missing": 0, "error": 0}
+    last_flush = time.monotonic()
     queue: asyncio.Queue = asyncio.Queue()
     for r in rows:
         queue.put_nowait(r)
@@ -195,15 +211,25 @@ async def scan(job: jobs.Job, *, item_ids=None, force=False):
                 return
             result = await probe_file(r, mappings, force=force, job_id=job.id)
             counts[result] += 1
-            if result == "probed":
-                events.item_changed(r["item_id"])
             await job.advance(message=Path(r["plex_path"]).name)
+            await flush()
 
-    await asyncio.gather(*(worker() for _ in range(workers)))
-    summary = (f"Scan finished: {counts['probed']} read with ffprobe, {counts['unchanged']} unchanged, "
+    async def flush(final=False):
+        # Commit and tell the UI in batches: one refresh every few seconds, not one per file.
+        nonlocal last_flush
+        if final or time.monotonic() - last_flush > 3:
+            last_flush = time.monotonic()
+            await db.commit()
+            events.library_changed()
+
+    try:
+        await asyncio.gather(*(worker() for _ in range(workers)))
+    finally:
+        await flush(final=True)
+    summary = (f"{'Verify' if mode == 'verify' else 'Full read' if force else 'Scan'} finished: {counts['probed']} read with ffprobe, {counts['unchanged']} unchanged, "
                f"{counts['missing']} not reachable, {counts['error']} failed")
     await job.log("ffprobe", summary, level="warning" if counts["missing"] or counts["error"] else "success")
-    if counts["missing"] and not item_ids:
+    if counts["missing"] > len(rows) // 2 and not item_ids:
         await job.log("curatarr", "Some files are not reachable inside the container. Add a path mapping under "
                       "Settings → Library so Plex paths point at your /media mount.", level="warning")
     events.library_changed()
