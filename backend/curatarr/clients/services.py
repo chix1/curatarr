@@ -45,6 +45,43 @@ class PlexClient(ServiceClient):
         rows = data["MediaContainer"].get("Metadata", [])
         return rows[0] if rows else None
 
+    async def edit(self, rating_key, fields: dict, *, locks: dict, tags: dict | None = None, current_tags=None, **log):
+        """fields: {'title': 'x'}; locks: {'title': True}; tags: {'genre': ['Drama', ...]} (full new list)."""
+        params = {}
+        for name, value in fields.items():
+            params[f"{name}.value"] = "" if value is None else value
+        for name, locked in locks.items():
+            params[f"{name}.locked"] = 1 if locked else 0
+        for tag, values in (tags or {}).items():
+            for i, v in enumerate(values):
+                params[f"{tag}[{i}].tag.tag"] = v
+            removed = [t for t in (current_tags or {}).get(tag, []) if t not in values]
+            if removed:
+                params[f"{tag}[].tag.tag-"] = ",".join(removed)
+        return await self.request("PUT", f"/library/metadata/{rating_key}", params=params, log=True, **log)
+
+    async def matches(self, rating_key, *, title=None, year=None, language=None, agent=None):
+        params = {"manual": 1}
+        if title is not None:
+            params["title"] = title
+        if year is not None:
+            params["year"] = year
+        if language:
+            params["language"] = language
+        if agent:
+            params["agent"] = agent
+        data = await self.get(f"/library/metadata/{rating_key}/matches", params=params, timeout=60)
+        return (data or {}).get("MediaContainer", {}).get("SearchResult", []) or []
+
+    async def fix_match(self, rating_key, guid, name, year=None, **log):
+        params = {"guid": guid, "name": name}
+        if year:
+            params["year"] = year
+        return await self.request("PUT", f"/library/metadata/{rating_key}/match", params=params, log=True, **log)
+
+    async def refresh(self, rating_key, **log):
+        return await self.request("PUT", f"/library/metadata/{rating_key}/refresh", log=True, **log)
+
     async def image(self, path, width=None, height=None):
         if width:
             return await self.get("/photo/:/transcode", params={
@@ -65,6 +102,9 @@ class RadarrClient(ServiceClient):
     async def root_folders(self):
         return await self.get("/api/v3/rootfolder")
 
+    async def movie(self, movie_id):
+        return await self.get(f"/api/v3/movie/{movie_id}")
+
 
 class SonarrClient(ServiceClient):
     kind = "sonarr"
@@ -75,6 +115,9 @@ class SonarrClient(ServiceClient):
 
     async def series(self):
         return await self.get("/api/v3/series", timeout=120)
+
+    async def one_series(self, series_id):
+        return await self.get(f"/api/v3/series/{series_id}")
 
     async def episodes(self, series_id):
         return await self.get("/api/v3/episode", params={"seriesId": series_id})

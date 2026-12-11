@@ -34,6 +34,7 @@ SHOWS = [{"ratingKey": "201", "title": "Severance", "year": 2022, "tvdb": "37198
           "episodes": [(1, 1, "Good News About Hell"), (1, 2, "Half Loop"), (2, 1, "Hello, Ms. Cobel")]}]
 
 plex = FastAPI()
+EDITS: dict[str, dict] = {}     # ratingKey -> edited fields, locks and genres, like Plex would store them
 arr = FastAPI()
 
 
@@ -46,6 +47,18 @@ def guids(m):
 
 
 def movie_row(m):
+    row = _movie_row(m)
+    e = EDITS.get(m["ratingKey"], {})
+    row.update(e.get("values", {}))
+    if "genres" in e:
+        row["Genre"] = [{"tag": g} for g in e["genres"]]
+    if "match" in e:
+        row.update(e["match"])
+    row["Field"] = [{"name": n, "locked": True} for n in e.get("locks", [])]
+    return row
+
+
+def _movie_row(m):
     return {"ratingKey": m["ratingKey"], "type": "movie", "title": m["title"], "year": m["year"],
             "summary": f"Mock summary for {m['title']}.", "thumb": f"/library/metadata/{m['ratingKey']}/thumb/1",
             "art": f"/library/metadata/{m['ratingKey']}/art/1", "librarySectionID": 1,
@@ -128,6 +141,41 @@ def identity_full():
     return {"MediaContainer": {"version": "1.41.0-mock", "machineIdentifier": "mock-machine"}}
 
 
+@plex.put("/library/metadata/{key}")
+def edit(key: str, request: Request):
+    e = EDITS.setdefault(key, {"values": {}, "locks": set()})
+    q = request.query_params
+    genres = [v for k, v in q.multi_items() if k.startswith("genre[") and k.endswith("].tag.tag")]
+    if genres:
+        e["genres"] = genres
+    removed = q.get("genre[].tag.tag-")
+    if removed and "genres" in e:
+        e["genres"] = [g for g in e["genres"] if g not in removed.split(",")]
+    for k, v in q.items():
+        if k.endswith(".value"):
+            name = k[:-6]
+            e["values"][name] = int(v) if name == "year" and v.isdigit() else v
+        elif k.endswith(".locked"):
+            (e["locks"].add if v == "1" else e["locks"].discard)(k[:-7])
+    return Response(status_code=200)
+
+
+@plex.get("/library/metadata/{key}/matches")
+def matches(key: str, title: str = "", year: str = ""):
+    return {"MediaContainer": {"SearchResult": [
+        {"guid": "plex://movie/dune-1984", "name": "Dune", "year": 1984, "score": 100, "summary": "Lynch's Dune."},
+        {"guid": "plex://movie/dune-2021", "name": "Dune", "year": 2021, "score": 92, "summary": "Villeneuve's Dune."},
+    ]}}
+
+
+@plex.put("/library/metadata/{key}/match")
+def match(key: str, guid: str, name: str, year: int | None = None):
+    ids = {"plex://movie/dune-1984": [{"id": "tmdb://841"}, {"id": "imdb://tt0087182"}],
+           "plex://movie/dune-2021": [{"id": "tmdb://438631"}, {"id": "imdb://tt1160419"}]}.get(guid, [])
+    EDITS.setdefault(key, {"values": {}, "locks": set()})["match"] = {"guid": guid, "title": name, "year": year, "Guid": ids}
+    return Response(status_code=200)
+
+
 @plex.put("/library/metadata/{key}/refresh")
 def refresh(key: str):
     return Response(status_code=200)
@@ -168,6 +216,15 @@ def radarr_movies():
 def rootfolders(request: Request):
     return [{"path": "/movies/movies", "unmappedFolders": [{"name": "Loose Folder (2010)",
                                                              "path": "/movies/movies/Loose Folder (2010)"}]}]
+
+
+@arr.get("/api/v3/movie/{movie_id}")
+def radarr_movie(movie_id: int):
+    m = next((m for m in radarr_movies() if m["id"] == movie_id), None)
+    if m:
+        m = {**m, "overview": f"Radarr's overview of {m['title']}.", "genres": ["Science Fiction", "Adventure"],
+             "certification": "PG-13", "studio": "Radarr Studio", "originalTitle": m["title"]}
+    return m
 
 
 @arr.get("/api/v3/series")

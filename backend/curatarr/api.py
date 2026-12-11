@@ -227,6 +227,7 @@ FILTERS = {
     "missing_subs": "missing_subs>0", "not_scanned": "not_scanned>0", "hdr": "hdr>0", "av1": "av1>0",
     "not_av1": "av1=0", "plex_unmatched": "plex_matched=0", "no_arr": "arr_id IS NULL",
     "unmonitored": "arr_monitored=0",
+    "missing_meta": "missing_meta=1",
 }
 
 
@@ -242,6 +243,8 @@ async def list_items(kind: str = "movie", q: str = "", filter: str = "", sort: s
             SELECT i.id, i.kind, i.title, i.year, i.plex_thumb, i.plex_matched, i.arr_id, i.arr_monitored,
                    i.arr_quality, i.added_at, mf.video, mf.sub_langs, mf.probe_status, mf.size AS size,
                    mf.container, (SELECT count(*) FROM media_file x WHERE x.item_id=i.id) AS file_count,
+                   CASE WHEN coalesce(i.summary,'')='' OR i.year IS NULL OR json_extract(i.meta,'$.genres') IS NULL
+                        OR i.plex_thumb IS NULL THEN 1 ELSE 0 END AS missing_meta,
                    CASE WHEN mf.id IS NULL THEN 0 ELSE {missing} END AS missing_subs,
                    CASE WHEN mf.probe_status IS NULL OR mf.probe_status<>'ok' THEN 1 ELSE 0 END AS not_scanned,
                    CASE WHEN json_extract(mf.video,'$.hdr') IS NOT NULL THEN 1 ELSE 0 END AS hdr,
@@ -253,6 +256,8 @@ async def list_items(kind: str = "movie", q: str = "", filter: str = "", sort: s
         base = f"""
             SELECT i.id, i.kind, i.title, i.year, i.plex_thumb, i.plex_matched, i.arr_id, i.arr_monitored,
                    i.added_at, NULL AS video, NULL AS sub_langs, NULL AS probe_status,
+                   CASE WHEN coalesce(i.summary,'')='' OR i.year IS NULL OR json_extract(i.meta,'$.genres') IS NULL
+                        OR i.plex_thumb IS NULL THEN 1 ELSE 0 END AS missing_meta,
                    (SELECT coalesce(sum(mf.size),0) FROM item e JOIN media_file mf ON mf.item_id=e.id
                      WHERE e.parent_id=i.id) AS size,
                    (SELECT count(*) FROM item e WHERE e.parent_id=i.id) AS episode_count,
@@ -510,3 +515,42 @@ async def plex_sections():
     counts = {r["plex_section"]: r["n"] for r in await db.fetchall(
         "SELECT plex_section, count(*) AS n FROM item WHERE kind IN ('movie','show') GROUP BY plex_section")}
     return [{**s, "included": s["key"] not in excluded, "items": counts.get(s["key"], 0)} for s in sections]
+
+
+# ---------------------------------------------------------------- metadata (writes to Plex)
+
+async def _guarded(coro):
+    try:
+        return await coro
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except ServiceError as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@router.get("/items/{item_id}/metadata")
+async def get_metadata(item_id: int):
+    from . import metadata
+    return await _guarded(metadata.read(item_id))
+
+
+@router.put("/items/{item_id}/metadata")
+async def put_metadata(item_id: int, body: dict = Body()):
+    from . import metadata
+    return await _guarded(metadata.write(item_id, body.get("changes") or {}, body.get("locks") or {}))
+
+
+@router.get("/items/{item_id}/matches")
+async def get_matches(item_id: int, title: str | None = None, year: int | None = None):
+    from . import metadata
+    return await _guarded(metadata.search_matches(item_id, title, year))
+
+
+@router.post("/items/{item_id}/match")
+async def post_match(item_id: int, body: dict = Body()):
+    from . import metadata
+    if not body.get("guid") or not body.get("name"):
+        raise HTTPException(422, "guid and name required")
+    return await _guarded(metadata.apply_match(item_id, body["guid"], body["name"], body.get("year")))

@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { ChevronLeft, ExternalLink, RefreshCcw } from 'lucide-react'
+import { ChevronLeft, ExternalLink, RefreshCcw, Wand2 } from 'lucide-react'
 import clsx from 'clsx'
 import {
   api, channels, formatBytes, imageUrl, resolution,
@@ -9,6 +9,8 @@ import {
 } from '../lib/api'
 import { Badge, LangChips } from '../components/Badges'
 import ActivityList from '../components/ActivityList'
+import MetadataEditor from '../components/MetadataEditor'
+import FixMatch from '../components/FixMatch'
 
 type Tab = 'overview' | 'files' | 'episodes' | 'activity'
 
@@ -16,6 +18,7 @@ export default function Detail() {
   const id = Number(useParams().id)
   const { data: item, error } = useQuery({ queryKey: ['item', id], queryFn: () => api<Item>(`/items/${id}`) })
   const [tab, setTab] = useState<Tab | null>(null)
+  const [fixing, setFixing] = useState(false)
   const scan = useMutation({ mutationFn: () => api(`/items/${id}/scan`, { method: 'POST' }) })
 
   if (error) return <div className="p-8 text-red-300">{String(error.message)}</div>
@@ -57,8 +60,14 @@ export default function Detail() {
             </div>
             <div className="mt-4 flex flex-wrap items-center gap-3 text-sm">
               <IdLinks item={item} />
+              {item.kind !== 'episode' && (
+                <button onClick={() => setFixing(true)}
+                  className="ml-auto inline-flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-sm text-zinc-200 hover:border-zinc-500">
+                  <Wand2 size={14} />Fix match
+                </button>
+              )}
               <button onClick={() => scan.mutate()} disabled={scan.isPending}
-                className="ml-auto inline-flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-sm text-zinc-200 hover:border-zinc-500">
+                className=" inline-flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-sm text-zinc-200 hover:border-zinc-500">
                 <RefreshCcw size={14} className={clsx(scan.isPending && 'animate-spin')} />Rescan files
               </button>
             </div>
@@ -75,6 +84,7 @@ export default function Detail() {
         </div>
       </div>
 
+      {fixing && <FixMatch itemId={item.id} title={item.title} onClose={() => setFixing(false)} />}
       <div className="px-8 py-6">
         {current === 'overview' && <Overview item={item} />}
         {current === 'files' && item.files.map((f) => <FilePanel key={f.id} file={f} languages={item.languages} />)}
@@ -141,25 +151,10 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 }
 
 function Overview({ item }: { item: Item }) {
-  const m = item.meta ?? {}
   return (
     <div className="grid gap-8 lg:grid-cols-[1fr_24rem]">
       <div>
-        <p className="max-w-3xl leading-relaxed text-zinc-300">{item.summary || <span className="text-zinc-500">No summary in Plex.</span>}</p>
-        <dl className="mt-6 divide-y divide-zinc-800/70 rounded-xl border border-zinc-800 bg-zinc-900/50 px-4">
-          <Field label="Title">{item.title}</Field>
-          <Field label="Year">{item.year}</Field>
-          <Field label="Released">{m.originally_available}</Field>
-          <Field label="Tagline">{m.tagline}</Field>
-          <Field label="Genres">{m.genres?.join(', ')}</Field>
-          <Field label="Director">{m.directors?.join(', ')}</Field>
-          <Field label="Studio">{m.studio}</Field>
-          <Field label="Country">{m.countries?.join(', ')}</Field>
-          <Field label="Content rating">{m.content_rating}</Field>
-          <Field label="Rating">{m.rating ? `${m.rating} critics · ${m.audience_rating ?? '–'} audience` : null}</Field>
-          {m.edition && <Field label="Edition">{m.edition}</Field>}
-        </dl>
-        <p className="mt-3 text-xs text-zinc-500">Editing metadata comes in the next step.</p>
+        <div className="mt-6"><MetadataEditor itemId={item.id} /></div>
       </div>
       <dl className="h-fit divide-y divide-zinc-800/70 rounded-xl border border-zinc-800 bg-zinc-900/50 px-4">
         <Field label="Plex key">{item.plex_key}</Field>

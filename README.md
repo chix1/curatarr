@@ -54,7 +54,8 @@ Curatarr's settings.
 - [x] **Choose Plex libraries** to curate; left-out libraries are still used to avoid false "missing"
 - [x] **1. Foundation**: Docker, connections, Plex import, Radarr/Sonarr linking, ffprobe scan, library grid,
   detail pages, live activity log
-- [ ] **2. Metadata**: edit fields and fill gaps, written back to Plex with Plex field locks
+- [x] **2. Metadata**: edit fields and fill gaps from Radarr/Sonarr, written back to Plex with field locks;
+  Fix match from the detail page and from Unmatched; "Missing metadata" filter
 - [ ] **3. Subtitles via Bazarr**: search and pick manually, download missing, sync, Bazarr mods for
   clean-up, a manual editor, and a sync check with the video
 - [ ] **4. Replace files**: Radarr/Sonarr interactive search inside Curatarr
@@ -62,7 +63,6 @@ Curatarr's settings.
   keeping HDR10+ and Dolby Vision
 - [ ] **6. Posters via Posterizarr**
 - [ ] **7. Lock**: mark file and subtitles as final; unmonitor in Radarr/Sonarr and stop Bazarr upgrades
-- [ ] **Unmatched, next**: fix a wrong match in Plex directly from Curatarr
 
 ## Development
 

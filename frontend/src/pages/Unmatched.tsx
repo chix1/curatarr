@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { EyeOff, ExternalLink, RotateCcw, RefreshCcw, Folder, CheckCircle2 } from 'lucide-react'
+import { EyeOff, ExternalLink, RotateCcw, RefreshCcw, Folder, CheckCircle2, Wand2 } from 'lucide-react'
 import clsx from 'clsx'
 import { api, imageUrl } from '../lib/api'
 import { Badge } from '../components/Badges'
+import FixMatch from '../components/FixMatch'
 
 type Side = { id?: number; key?: string; title?: string; year?: number; tmdb?: string; imdb?: string; tvdb?: string
   thumb?: boolean; matched?: boolean; files?: string[] | number; folders?: string[]; slug?: string; path?: string; file?: string; monitored?: number }
@@ -82,6 +83,7 @@ export default function Unmatched() {
 function Row({ f, data, kind }: { f: Finding; data: Result; kind: 'movie' | 'show' }) {
   const ignore = useMutation({ mutationFn: () => api('/unmatched/ignore', { method: 'POST', json: { key: f.key, ignored: !f.ignored, title: f.title } }) })
   const refresh = useMutation({ mutationFn: () => api(`/items/${f.plex!.id}/plex-refresh`, { method: 'POST' }) })
+  const [fixing, setFixing] = useState(false)
   const idKey = kind === 'movie' ? 'tmdb' : 'tvdb'
   const conflict = !!(f.plex?.[idKey] && f.arr?.[idKey] && f.plex[idKey] !== f.arr[idKey])
   const plexLink = f.plex && data.plex_url && data.machine_id
@@ -108,6 +110,12 @@ function Row({ f, data, kind }: { f: Finding; data: Result; kind: 'movie' | 'sho
       <div className="flex shrink-0 flex-col items-end gap-1.5 text-sm">
         {plexLink && <a href={plexLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-zinc-300 hover:text-amber-400">Open in Plex<ExternalLink size={13} /></a>}
         {arrLink && <a href={arrLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-zinc-300 hover:text-amber-400">Open in {f.arr_kind === 'radarr' ? 'Radarr' : 'Sonarr'}<ExternalLink size={13} /></a>}
+        {f.plex && ['wrong_match', 'plex_unmatched', 'merged', 'duplicate'].includes(f.category) && (
+          <button onClick={() => setFixing(true)} className="inline-flex items-center gap-1 font-medium text-amber-400 hover:text-amber-300">
+            <Wand2 size={13} />Fix match
+          </button>
+        )}
+        {fixing && f.plex && <FixMatch itemId={f.plex.id!} title={f.plex.title ?? ''} onClose={() => setFixing(false)} />}
         {f.plex && (
           <button onClick={() => refresh.mutate()} disabled={refresh.isPending} className="inline-flex items-center gap-1 text-zinc-400 hover:text-zinc-100">
             <RefreshCcw size={13} className={clsx(refresh.isPending && 'animate-spin')} />{refresh.isSuccess ? 'Refresh sent' : 'Refresh in Plex'}

@@ -8,6 +8,7 @@ import { Badge } from '../components/Badges'
 
 const FILTERS = [
   { id: 'missing_subs', label: 'Missing subtitles' },
+  { id: 'missing_meta', label: 'Missing metadata' },
   { id: 'not_scanned', label: 'Not scanned' },
   { id: 'not_av1', label: 'Not AV1' },
   { id: 'av1', label: 'AV1' },
