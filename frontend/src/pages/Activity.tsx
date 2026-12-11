@@ -13,8 +13,8 @@ export default function ActivityPage() {
   const jobs = useQuery({ queryKey: ['jobs'], queryFn: () => api<Job[]>('/jobs') })
   const log = useQuery({ queryKey: ['activity', null], queryFn: () => api<Activity[]>('/activity?limit=300') })
   const rows = (log.data ?? []).filter((a) => level === 'all' || a.level === level)
-  const running = (jobs.data ?? []).filter((j) => j.status === 'running')
-  const finished = (jobs.data ?? []).filter((j) => j.status !== 'running').slice(0, 10)
+  const running = (jobs.data ?? []).filter((j) => j.status === 'running' || j.status === 'paused')
+  const finished = (jobs.data ?? []).filter((j) => j.status !== 'running' && j.status !== 'paused').slice(0, 10)
 
   return (
     <div className="grid gap-8 px-8 py-6 xl:grid-cols-[1fr_22rem]">

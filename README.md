@@ -56,6 +56,11 @@ Curatarr's settings.
   detail pages, live activity log
 - [x] **2. Metadata**: edit fields and fill gaps from Radarr/Sonarr, written back to Plex with field locks;
   Fix match from the detail page and from Unmatched; "Missing metadata" filter
+- [x] **Jobs** can be paused, resumed and stopped; **Automations** run any job on an interval, daily or weekly
+- [x] **Fixes**: write missing colour info (BT.709/BT.601) into 8-bit SDR MKV files with mkvpropedit, verify it
+  reads back (undo otherwise), then let Plex analyze the file. Hard-linked files are skipped until
+  qbit_manage has removed the torrent (webhook) or the daily hard-link check sees it.
+- [x] **Muxarr**: run it on one title from Curatarr and follow it to the end; schedule "process everything"
 - [ ] **3. Subtitles via Bazarr**: search and pick manually, download missing, sync, Bazarr mods for
   clean-up, a manual editor, and a sync check with the video
 - [ ] **4. Replace files**: Radarr/Sonarr interactive search inside Curatarr

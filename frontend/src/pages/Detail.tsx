@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { ChevronLeft, ExternalLink, RefreshCcw, Wand2 } from 'lucide-react'
+import { ChevronLeft, ExternalLink, Layers, RefreshCcw, Wand2 } from 'lucide-react'
 import clsx from 'clsx'
 import {
   api, channels, formatBytes, imageUrl, resolution,
@@ -20,6 +20,9 @@ export default function Detail() {
   const [tab, setTab] = useState<Tab | null>(null)
   const [fixing, setFixing] = useState(false)
   const scan = useMutation({ mutationFn: () => api(`/items/${id}/scan`, { method: 'POST' }) })
+  const mux = useMutation({ mutationFn: () => api(`/items/${id}/muxarr`, { method: 'POST' }) })
+  const conns = useQuery({ queryKey: ['connections'], queryFn: () => api<{ kind: string }[]>('/connections') })
+  const hasMuxarr = (conns.data ?? []).some((c) => c.kind === 'muxarr')
 
   if (error) return <div className="p-8 text-red-300">{String(error.message)}</div>
   if (!item) return <div className="p-8 text-zinc-500">Loading…</div>
@@ -64,6 +67,12 @@ export default function Detail() {
                 <button onClick={() => setFixing(true)}
                   className="ml-auto inline-flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-sm text-zinc-200 hover:border-zinc-500">
                   <Wand2 size={14} />Fix match
+                </button>
+              )}
+              {hasMuxarr && (
+                <button onClick={() => mux.mutate()} disabled={mux.isPending} title={mux.error ? (mux.error as Error).message : 'Let Muxarr clean up tracks and metadata for this title'}
+                  className={clsx('inline-flex items-center gap-2 rounded-lg border bg-zinc-900 px-3 py-1.5 text-sm hover:border-zinc-500', mux.isError ? 'border-red-500/60 text-red-300' : 'border-zinc-700 text-zinc-200')}>
+                  <Layers size={14} />{mux.isSuccess ? 'Sent to Muxarr' : 'Run Muxarr'}
                 </button>
               )}
               <button onClick={() => scan.mutate()} disabled={scan.isPending}

@@ -1,0 +1,146 @@
+"""Automatic jobs: what runs, and when.
+
+Every job Curatarr can run is registered here once, with a label and description. An
+automation pairs one job type with a schedule. New job types (Muxarr, Bazarr, AV1 …) only
+need an entry in JOB_TYPES to become schedulable.
+"""
+import asyncio
+import json
+from datetime import datetime, timedelta
+
+from . import db, events, jobs
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS automation (
+    id          INTEGER PRIMARY KEY,
+    name        TEXT NOT NULL,
+    job_type    TEXT NOT NULL,
+    params      TEXT NOT NULL DEFAULT '{}',
+    schedule    TEXT NOT NULL,              -- json, see next_run()
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    last_run    TEXT,
+    last_job_id INTEGER,
+    next_run    TEXT
+);
+"""
+
+
+def _job_types():
+    from . import fixes, library, muxarr, scanner
+    return {
+        "sync": {"label": "Library sync", "touches_disks": False,
+                 "description": "Read Plex, Radarr and Sonarr through their APIs. Only new or changed files are read.",
+                 "run": library.full_sync},
+        "link_arr": {"label": "Link Radarr/Sonarr", "touches_disks": False,
+                     "description": "Refresh Radarr/Sonarr data used for links and Unmatched.",
+                     "run": library.link_job},
+        "hardlinks": {"label": "Check hard links", "touches_disks": True,
+                      "description": "Check files that were shared with the torrent client; only those files are read.",
+                      "run": scanner.recheck_hardlinks},
+        "fix_color": {"label": "Set colour info", "touches_disks": True,
+                      "description": "Write missing colour info into 8-bit SDR MKV files. Hard-linked files are skipped.",
+                      "run": lambda job: fixes.apply_color(job)},
+        "muxarr_queue": {"label": "Muxarr: process everything that needs work", "touches_disks": True,
+                         "description": "Ask Muxarr to queue every file that needs track or metadata work.",
+                         "run": muxarr.queue_all},
+        "verify": {"label": "Verify all files", "touches_disks": True,
+                   "description": "Check every file and folder on disk. Wakes all disks.",
+                   "run": lambda job: scanner.scan(job, mode="verify", retry_missing=True)},
+    }
+
+
+def catalog():
+    return [{"id": k, "label": v["label"], "description": v["description"], "touches_disks": v["touches_disks"]}
+            for k, v in _job_types().items()]
+
+
+DEFAULTS = [
+    ("Library sync", "sync", {"type": "interval", "hours": 6}, 1),
+    ("Check hard links", "hardlinks", {"type": "daily", "time": "04:00"}, 1),
+    ("Set colour info", "fix_color", {"type": "daily", "time": "05:00"}, 0),
+    ("Verify all files", "verify", {"type": "weekly", "days": [6], "time": "03:00"}, 0),
+]
+
+
+def next_run(schedule: dict, after: datetime) -> datetime:
+    """interval: every N hours · daily: at HH:MM · weekly: on days (0=Mon) at HH:MM."""
+    kind = schedule.get("type")
+    if kind == "interval":
+        return after + timedelta(hours=max(float(schedule.get("hours") or 6), 0.25))
+    hh, mm = (int(x) for x in (schedule.get("time") or "03:00").split(":"))
+    days = set(schedule.get("days") or range(7)) if kind == "weekly" else set(range(7))
+    candidate = after.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    for _ in range(8):
+        if candidate > after and candidate.weekday() in days:
+            return candidate
+        candidate += timedelta(days=1)
+        candidate = candidate.replace(hour=hh, minute=mm)
+    return after + timedelta(days=1)
+
+
+def validate_schedule(s: dict) -> dict:
+    kind = s.get("type")
+    if kind == "interval":
+        return {"type": "interval", "hours": max(float(s.get("hours") or 6), 0.25)}
+    if kind in ("daily", "weekly"):
+        t = s.get("time") or "03:00"
+        hh, mm = (int(x) for x in t.split(":"))
+        if not (0 <= hh < 24 and 0 <= mm < 60):
+            raise ValueError("time must be HH:MM")
+        out = {"type": kind, "time": f"{hh:02d}:{mm:02d}"}
+        if kind == "weekly":
+            days = sorted({int(d) for d in s.get("days") or [] if 0 <= int(d) <= 6})
+            if not days:
+                raise ValueError("choose at least one day")
+            out["days"] = days
+        return out
+    raise ValueError("schedule type must be interval, daily or weekly")
+
+
+async def setup():
+    await db.db().executescript(SCHEMA)
+    await db.commit()
+    if not await db.fetchone("SELECT 1 FROM automation LIMIT 1"):
+        hours = await db.get_setting("sync_interval_hours") or 6
+        now = datetime.now()
+        for name, jt, sched, enabled in DEFAULTS:
+            if jt == "sync":
+                sched = {"type": "interval", "hours": hours}
+            await db.execute("INSERT INTO automation(name, job_type, schedule, enabled, next_run) VALUES (?,?,?,?,?)",
+                             (name, jt, json.dumps(sched), enabled, next_run(sched, now).isoformat(timespec="minutes")))
+
+
+async def all_rows():
+    rows = await db.fetchall("SELECT * FROM automation ORDER BY id")
+    for r in rows:
+        r["schedule"] = json.loads(r["schedule"])
+        r["params"] = json.loads(r["params"])
+    return rows
+
+
+async def run_now(row: dict) -> int:
+    jt = _job_types().get(row["job_type"])
+    if not jt:
+        raise ValueError(f"Unknown job type {row['job_type']}")
+    job_id = await jobs.start(row["job_type"], row["name"], jt["run"])
+    now = datetime.now()
+    await db.execute("UPDATE automation SET last_run=?, last_job_id=?, next_run=? WHERE id=?",
+                     (now.isoformat(timespec="minutes"), job_id,
+                      next_run(json.loads(row["schedule"]) if isinstance(row["schedule"], str) else row["schedule"], now)
+                      .isoformat(timespec="minutes"), row["id"]))
+    events.publish("automations", {})
+    return job_id
+
+
+async def loop():
+    await asyncio.sleep(20)
+    while True:
+        try:
+            now = datetime.now()
+            for row in await db.fetchall("SELECT * FROM automation WHERE enabled=1 AND next_run IS NOT NULL"):
+                if datetime.fromisoformat(row["next_run"]) <= now:
+                    await events.log("curatarr", f"Automation “{row['name']}” started")
+                    await run_now(row)
+        except Exception as exc:  # noqa: BLE001
+            await events.log("curatarr", f"Automation scheduler error: {exc}", level="error")
+        await asyncio.sleep(60)

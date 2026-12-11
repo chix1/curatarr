@@ -68,6 +68,8 @@ CREATE TABLE IF NOT EXISTS media_file (
     local_path  TEXT,
     size        INTEGER,
     plex_size   INTEGER,                 -- size as Plex reports it; a change means "read me again"
+    nlink       INTEGER,                 -- hard link count; >1 means a torrent client still shares the file
+    fix_note    TEXT,                    -- outcome of an earlier fix attempt that must not be retried
     mtime       REAL,
     container   TEXT,
     duration    REAL,
@@ -170,7 +172,7 @@ async def connect() -> aiosqlite.Connection:
     await _migrate(_db)
     # Jobs that were running when the container stopped cannot still be running.
     await _db.execute("UPDATE job SET status='failed', message='Interrupted by restart', "
-                      "finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE status IN ('queued','running')")
+                      "finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE status IN ('queued','running','paused')")
     await _db.commit()
     return _db
 
@@ -181,6 +183,10 @@ async def _migrate(conn):
         cols = {r[1] for r in await cur.fetchall()}
     if "plex_size" not in cols:
         await conn.execute("ALTER TABLE media_file ADD COLUMN plex_size INTEGER")
+    if "nlink" not in cols:
+        await conn.execute("ALTER TABLE media_file ADD COLUMN nlink INTEGER")
+    if "fix_note" not in cols:
+        await conn.execute("ALTER TABLE media_file ADD COLUMN fix_note TEXT")
 
 
 async def close():

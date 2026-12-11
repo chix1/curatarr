@@ -31,7 +31,7 @@ export type Item = {
 }
 
 export type Job = {
-  id: number; kind: string; title: string; status: 'queued' | 'running' | 'done' | 'failed' | 'cancelled'
+  id: number; kind: string; title: string; status: 'queued' | 'running' | 'paused' | 'done' | 'failed' | 'cancelled'
   progress: number; total?: number | null; done: number; message?: string; item_id?: number | null
   created_at: string; started_at?: string; finished_at?: string
 }

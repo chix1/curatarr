@@ -48,6 +48,7 @@ export function useLiveEvents() {
       es.addEventListener('library', () => {
         invalidate('["plex-sections"]', '["items"]', '["item"]', '["stats"]')
       })
+      es.addEventListener('automations', () => invalidate('["automations"]'))
       es.addEventListener('connections', () => {
         qc.invalidateQueries({ queryKey: ['connections'] })
         qc.invalidateQueries({ queryKey: ['status'] })
@@ -72,8 +73,9 @@ function onJob(qc: QueryClient, job: Job) {
     const rest = old.filter((j) => j.id !== job.id)
     return [job, ...rest].sort((a, b) => b.id - a.id)
   })
-  if (job.status !== 'running') {
+  if (job.status !== 'running' && job.status !== 'paused') {
     qc.invalidateQueries({ queryKey: ['stats'] })
+    qc.invalidateQueries({ queryKey: ['automations'] })
   }
 }
 

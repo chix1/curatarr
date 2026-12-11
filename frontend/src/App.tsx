@@ -5,6 +5,8 @@ import Library from './pages/Library'
 import Detail from './pages/Detail'
 import ActivityPage from './pages/Activity'
 import Unmatched from './pages/Unmatched'
+import Fixes from './pages/Fixes'
+import Automations from './pages/Automations'
 import SettingsPage from './pages/Settings'
 import { api } from './lib/api'
 import { useLiveEvents } from './lib/live'
@@ -22,6 +24,8 @@ export default function App() {
         <Route path="/series" element={<Library kind="show" />} />
         <Route path="/item/:id" element={<Detail />} />
         <Route path="/unmatched" element={<Unmatched />} />
+        <Route path="/fixes" element={<Fixes />} />
+        <Route path="/automations" element={<Automations />} />
         <Route path="/activity" element={<ActivityPage />} />
         <Route path="/settings" element={<SettingsPage />} />
       </Routes>

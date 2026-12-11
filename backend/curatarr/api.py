@@ -41,7 +41,7 @@ async def stream(request: Request):
 @router.get("/status")
 async def status():
     conns = await db.fetchall("SELECT kind, name, status FROM connection WHERE enabled=1")
-    running = await db.fetchall("SELECT * FROM job WHERE status='running' ORDER BY id")
+    running = await db.fetchall("SELECT * FROM job WHERE status IN ('running','paused') ORDER BY id")
     return {"version": __version__, "connections": conns, "running": running,
             "configured": any(c["kind"] == "plex" for c in conns)}
 
@@ -374,11 +374,23 @@ async def list_jobs(limit: int = Query(30, le=200)):
     return await db.fetchall("SELECT * FROM job ORDER BY id DESC LIMIT ?", (limit,))
 
 
-@router.post("/jobs/{job_id}/cancel")
-async def cancel_job(job_id: int):
-    if not jobs.cancel(job_id):
-        raise HTTPException(409, "That job is not running")
+@router.post("/jobs/all/{action}")
+async def control_all(action: str):
+    fn = {"pause": jobs.pause_all, "resume": jobs.resume_all}.get(action)
+    if not fn:
+        raise HTTPException(404, "Unknown action")
+    return {"jobs": await fn()}
+
+
+@router.post("/jobs/{job_id}/{action}")
+async def control_job(job_id: int, action: str):
+    fn = {"pause": jobs.pause, "resume": jobs.resume, "stop": jobs.stop, "cancel": jobs.stop}.get(action)
+    if not fn:
+        raise HTTPException(404, "Unknown action")
+    if not await fn(job_id):
+        raise HTTPException(409, f"Can't {action} that job now")
     return {"ok": True}
+
 
 
 @router.post("/sync")
@@ -433,6 +445,13 @@ async def activity(item_id: int | None = None, before: int | None = None, limit:
 
 
 # ---------------------------------------------------------------- webhooks from Radarr / Sonarr
+
+@router.post("/webhooks/qbit-manage")
+async def webhook_qbit_manage(body: dict | None = Body(None)):
+    """qbit_manage removed or untagged torrents: see which files are no longer hard linked."""
+    await events.log("qbit_manage", f"Notification received ({(body or {}).get('function') or (body or {}).get('event') or 'event'}) – checking hard links")
+    return {"job_id": await jobs.start("hardlinks", "Check hard links", scanner.recheck_hardlinks)}
+
 
 @router.post("/webhooks/{kind}")
 async def webhook(kind: str, body: dict = Body()):
@@ -554,3 +573,117 @@ async def post_match(item_id: int, body: dict = Body()):
     if not body.get("guid") or not body.get("name"):
         raise HTTPException(422, "guid and name required")
     return await _guarded(metadata.apply_match(item_id, body["guid"], body["name"], body.get("year")))
+
+
+# ---------------------------------------------------------------- file fixes
+
+@router.get("/fixes/color")
+async def fixes_color(status: str | None = None):
+    from . import fixes
+    return await fixes.color_overview(status)
+
+
+@router.post("/fixes/color/apply")
+async def fixes_color_apply(body: dict = Body()):
+    from . import fixes
+    ids = body.get("file_ids")
+    if ids is not None and not isinstance(ids, list):
+        raise HTTPException(422, "file_ids must be a list")
+    title = f"Set colour info on {len(ids)} file{'s' if len(ids) != 1 else ''}" if ids else "Set colour info on all fixable files"
+    return {"job_id": await jobs.start("fix:color", title, lambda job: fixes.apply_color(job, ids))}
+
+
+@router.post("/fixes/color/rescan")
+async def fixes_color_rescan():
+    from . import fixes
+    return {"job_id": await jobs.start("fix:color-rescan", "Read colour info", fixes.rescan_for_color)}
+
+
+@router.post("/hardlinks/recheck")
+async def hardlinks_recheck():
+    return {"job_id": await jobs.start("hardlinks", "Check hard links", scanner.recheck_hardlinks)}
+
+
+# ---------------------------------------------------------------- muxarr
+
+@router.post("/items/{item_id}/muxarr")
+async def item_muxarr(item_id: int):
+    from . import muxarr
+    item = await db.fetchone("SELECT id, title FROM item WHERE id=?", (item_id,))
+    if not item:
+        raise HTTPException(404, "Item not found")
+    if not await library.connections("muxarr"):
+        raise HTTPException(409, "Add Muxarr under Settings → Connections first")
+    return {"job_id": await jobs.start(f"muxarr:{item_id}", f"Muxarr “{item['title']}”",
+                                       lambda job: muxarr.run_for_item(job, item_id), item_id=item_id)}
+
+
+# ---------------------------------------------------------------- automations
+
+@router.get("/automations")
+async def list_automations():
+    from . import automations
+    return {"automations": await automations.all_rows(), "job_types": automations.catalog()}
+
+
+def _automation_body(body):
+    from . import automations
+    jt = body.get("job_type")
+    if jt not in {c["id"] for c in automations.catalog()}:
+        raise HTTPException(422, "Unknown job type")
+    try:
+        schedule = automations.validate_schedule(body.get("schedule") or {})
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return jt, schedule
+
+
+@router.post("/automations")
+async def create_automation(body: dict = Body()):
+    from datetime import datetime
+    from . import automations
+    jt, schedule = _automation_body(body)
+    name = (body.get("name") or "").strip() or next(c["label"] for c in automations.catalog() if c["id"] == jt)
+    await db.execute("INSERT INTO automation(name, job_type, schedule, enabled, next_run) VALUES (?,?,?,?,?)",
+                     (name, jt, json.dumps(schedule), int(body.get("enabled", True)),
+                      automations.next_run(schedule, datetime.now()).isoformat(timespec="minutes")))
+    await events.log("curatarr", f"Automation “{name}” created", level="success")
+    events.publish("automations", {})
+    return {"ok": True}
+
+
+@router.put("/automations/{aid}")
+async def update_automation(aid: int, body: dict = Body()):
+    from datetime import datetime
+    from . import automations
+    row = await db.fetchone("SELECT * FROM automation WHERE id=?", (aid,))
+    if not row:
+        raise HTTPException(404, "Automation not found")
+    jt, schedule = _automation_body({"job_type": row["job_type"], "schedule": json.loads(row["schedule"]), **body})
+    name = (body.get("name") or row["name"]).strip()
+    enabled = int(body.get("enabled", row["enabled"]))
+    await db.execute("UPDATE automation SET name=?, job_type=?, schedule=?, enabled=?, next_run=? WHERE id=?",
+                     (name, jt, json.dumps(schedule), enabled,
+                      automations.next_run(schedule, datetime.now()).isoformat(timespec="minutes"), aid))
+    await events.log("curatarr", f"Automation “{name}” {'enabled' if enabled else 'disabled' if 'enabled' in body else 'updated'}")
+    events.publish("automations", {})
+    return {"ok": True}
+
+
+@router.delete("/automations/{aid}")
+async def delete_automation(aid: int):
+    row = await db.fetchone("SELECT name FROM automation WHERE id=?", (aid,))
+    await db.execute("DELETE FROM automation WHERE id=?", (aid,))
+    if row:
+        await events.log("curatarr", f"Automation “{row['name']}” deleted", level="warning")
+    events.publish("automations", {})
+    return {"ok": True}
+
+
+@router.post("/automations/{aid}/run")
+async def run_automation(aid: int):
+    from . import automations
+    row = await db.fetchone("SELECT * FROM automation WHERE id=?", (aid,))
+    if not row:
+        raise HTTPException(404, "Automation not found")
+    return {"job_id": await automations.run_now(row)}

@@ -10,6 +10,7 @@ const KINDS: { kind: string; label: string; port: number; key: string; color: st
   { kind: 'sonarr', label: 'Sonarr', port: 8989, key: 'API key', color: 'bg-sky-400' },
   { kind: 'bazarr', label: 'Bazarr', port: 6767, key: 'API key', color: 'bg-violet-400' },
   { kind: 'posterizarr', label: 'Posterizarr', port: 8000, key: 'API key (if set)', color: 'bg-pink-400' },
+  { kind: 'muxarr', label: 'Muxarr', port: 8183, key: 'API key', color: 'bg-teal-400' },
 ]
 
 const input = 'w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm outline-none focus:border-amber-500/70'
@@ -174,15 +175,10 @@ function LibrarySettings() {
             </div>
           </div>
         </div>
-        <div className="grid gap-4 sm:grid-cols-3">
+        <div className="grid gap-4 sm:grid-cols-2">
           <label className="text-sm">
             <span className="font-medium text-zinc-300">Subtitle languages</span>
             <input className={clsx(input, 'mt-2')} value={langs} onChange={(e) => setLangs(e.target.value)} placeholder="sv, en" />
-          </label>
-          <label className="text-sm">
-            <span className="font-medium text-zinc-300">Full sync every (hours)</span>
-            <input type="number" min={0.25} step={0.25} className={clsx(input, 'mt-2')} value={form.sync_interval_hours}
-              onChange={(e) => set({ sync_interval_hours: Number(e.target.value) })} />
           </label>
           <label className="text-sm">
             <span className="font-medium text-zinc-300">Parallel file scans</span>
@@ -220,9 +216,9 @@ function Actions() {
 }
 
 function Webhooks() {
-  const hooks = [['Radarr', 'radarr'], ['Sonarr', 'sonarr']]
+  const hooks = [['Radarr', 'radarr'], ['Sonarr', 'sonarr'], ['qbit_manage', 'qbit-manage']]
   return (
-    <Section title="Webhooks" hint="In Radarr/Sonarr: Settings → Connect → + → Webhook, method POST.">
+    <Section title="Webhooks" hint="Radarr/Sonarr: Settings → Connect → + → Webhook (POST). qbit_manage: add the URL under webhooks → function (e.g. rem_unregistered, tag_nohardlinks, cleanup_dirs) or run_end.">
       <div className="space-y-2">
         {hooks.map(([label, kind]) => <CopyRow key={kind} label={label} value={`${location.origin}/api/webhooks/${kind}`} />)}
       </div>
@@ -234,7 +230,7 @@ function CopyRow({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false)
   return (
     <div className="flex items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-900/50 px-3 py-2 text-sm">
-      <span className="w-16 text-zinc-400">{label}</span>
+      <span className="w-24 text-zinc-400">{label}</span>
       <code className="flex-1 truncate text-zinc-200">{value}</code>
       <button onClick={() => { navigator.clipboard.writeText(value); setCopied(true); setTimeout(() => setCopied(false), 1500) }}
         className="text-zinc-400 hover:text-zinc-100">{copied ? <Check size={15} /> : <Copy size={15} />}</button>

@@ -14,4 +14,4 @@ services:
       - /mnt/user/appdata/curatarr:/config
       # Your media library. Add a path mapping under Settings → Library
       # from the path Plex uses to /media (for example /data/media → /media).
-      - /mnt/user/data/media:/media:ro   # read-only until a step needs to write
+      - /mnt/user/data/media:/media      # read/write: fixes are written into files on request

@@ -43,6 +43,24 @@ def _hdr(stream: dict) -> str | None:
     return None
 
 
+def _known(v):
+    return None if v in (None, "", "unknown", "unspecified", "reserved") else v
+
+
+def _bits(pix_fmt, raw=None):
+    try:
+        if raw:
+            return int(raw)
+    except ValueError:
+        pass
+    if not pix_fmt:
+        return None
+    for b in (16, 12, 10):
+        if f"p{b}" in pix_fmt:
+            return b
+    return 8
+
+
 def _bitrate(value):
     try:
         return int(value)
@@ -61,7 +79,9 @@ def parse_probe(data: dict) -> dict:
             video = {
                 "codec": s.get("codec_name"), "profile": s.get("profile"),
                 "width": s.get("width"), "height": s.get("height"),
-                "pix_fmt": s.get("pix_fmt"), "hdr": _hdr(s),
+                "pix_fmt": s.get("pix_fmt"), "hdr": _hdr(s), "bits": _bits(s.get("pix_fmt"), s.get("bits_per_raw_sample")),
+                "color_primaries": _known(s.get("color_primaries")), "color_transfer": _known(s.get("color_transfer")),
+                "color_space": _known(s.get("color_space")), "color_range": _known(s.get("color_range")),
                 "bitrate": _bitrate(s.get("bit_rate") or tags.get("bps")),
                 "fps": s.get("avg_frame_rate") or s.get("r_frame_rate"),
             }
@@ -140,9 +160,11 @@ async def probe_file(row: dict, mappings, *, force=False, job_id=None) -> str:
         old = json.loads(row.get("sidecars") or "[]")
         if old != sidecars:
             subs = json.loads(row.get("subtitles") or "[]")
-            await db.execute_nocommit("UPDATE media_file SET sidecars=?, sub_langs=? WHERE id=?",
-                             (json.dumps(sidecars), _langs_col(subs, sidecars), row["id"]))
+            await db.execute_nocommit("UPDATE media_file SET sidecars=?, sub_langs=?, nlink=? WHERE id=?",
+                             (json.dumps(sidecars), _langs_col(subs, sidecars), st.st_nlink, row["id"]))
             return "probed"
+        if row.get("nlink") != st.st_nlink:
+            await db.execute_nocommit("UPDATE media_file SET nlink=? WHERE id=?", (st.st_nlink, row["id"]))
         return "unchanged"
     try:
         info = parse_probe(await ffprobe(local))
@@ -154,11 +176,11 @@ async def probe_file(row: dict, mappings, *, force=False, job_id=None) -> str:
         return "error"
     await db.execute_nocommit(
         "UPDATE media_file SET local_path=?, size=?, mtime=?, container=?, duration=?, video=?, audio=?, "
-        "subtitles=?, sidecars=?, sub_langs=?, probe_status='ok', probe_error=NULL, probed_at=datetime('now') "
+        "subtitles=?, sidecars=?, sub_langs=?, nlink=?, probe_status='ok', probe_error=NULL, probed_at=datetime('now') "
         "WHERE id=?",
         (local, st.st_size, st.st_mtime, info["container"], info["duration"], json.dumps(info["video"]),
          json.dumps(info["audio"]), json.dumps(info["subtitles"]), json.dumps(sidecars),
-         _langs_col(info["subtitles"], sidecars), row["id"]))
+         _langs_col(info["subtitles"], sidecars), st.st_nlink, row["id"]))
     return "probed"
 
 
@@ -234,3 +256,25 @@ async def scan(job: jobs.Job, *, item_ids=None, mode="pending", retry_missing=Fa
                       "Settings → Library so Plex paths point at your /media mount.", level="warning")
     events.library_changed()
     return summary
+
+
+async def recheck_hardlinks(job: jobs.Job):
+    """Only files known to be hard linked are checked, so this wakes as few disks as possible."""
+    rows = await db.fetchall("SELECT id, item_id, local_path, nlink FROM media_file WHERE nlink > 1 AND local_path IS NOT NULL")
+    await job.set_total(len(rows))
+    freed = 0
+    for r in rows:
+        try:
+            n = os.stat(r["local_path"]).st_nlink
+        except OSError:
+            n = None
+        if n != r["nlink"]:
+            await db.execute_nocommit("UPDATE media_file SET nlink=? WHERE id=?", (n, r["id"]))
+            if n == 1:
+                freed += 1
+        await job.advance()
+    await db.commit()
+    events.library_changed()
+    msg = f"Hard links checked: {freed} of {len(rows)} files are no longer shared with the torrent client"
+    await job.log("curatarr", msg, level="success")
+    return msg

@@ -1,6 +1,6 @@
 import { NavLink } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Activity, Clapperboard, GitCompareArrows, Settings, Tv, X } from 'lucide-react'
+import { Activity, CalendarClock, Clapperboard, GitCompareArrows, Pause, Play, Settings, Square, Tv, Wrench } from 'lucide-react'
 import clsx from 'clsx'
 import { api, type Job } from '../lib/api'
 import type { ReactNode } from 'react'
@@ -9,7 +9,9 @@ const nav = [
   { to: '/movies', label: 'Movies', icon: Clapperboard },
   { to: '/series', label: 'Series', icon: Tv },
   { to: '/unmatched', label: 'Unmatched', icon: GitCompareArrows },
+  { to: '/fixes', label: 'Fixes', icon: Wrench },
   { to: '/activity', label: 'Activity', icon: Activity },
+  { to: '/automations', label: 'Automations', icon: CalendarClock },
   { to: '/settings', label: 'Settings', icon: Settings },
 ]
 
@@ -45,7 +47,7 @@ export default function Layout({ children, connected }: { children: ReactNode; c
 
 function RunningJobs() {
   const { data } = useQuery({ queryKey: ['jobs'], queryFn: () => api<Job[]>('/jobs') })
-  const running = (data ?? []).filter((j) => j.status === 'running')
+  const running = (data ?? []).filter((j) => j.status === 'running' || j.status === 'paused')
   if (!running.length) return null
   return (
     <div className="space-y-2">
@@ -56,18 +58,23 @@ function RunningJobs() {
 
 export function JobPill({ job }: { job: Job }) {
   const pct = job.total ? Math.round(job.progress * 100) : null
+  const paused = job.status === 'paused'
+  const act = (a: string) => api(`/jobs/${job.id}/${a}`, { method: 'POST' }).catch(() => {})
   return (
     <div className="rounded-lg border border-zinc-800 bg-zinc-900 p-2.5 text-xs">
       <div className="flex items-center justify-between gap-2">
         <span className="truncate font-medium text-zinc-200">{job.title}</span>
-        <button title="Cancel" onClick={() => api(`/jobs/${job.id}/cancel`, { method: 'POST' })}
-          className="text-zinc-500 hover:text-red-400"><X size={14} /></button>
+        <span className="flex shrink-0 items-center gap-1">
+          <button title={paused ? 'Resume' : 'Pause'} onClick={() => act(paused ? 'resume' : 'pause')}
+            className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100">{paused ? <Play size={13} /> : <Pause size={13} />}</button>
+          <button title="Stop" onClick={() => act('stop')} className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-red-400"><Square size={12} /></button>
+        </span>
       </div>
       <div className="mt-1.5 h-1 overflow-hidden rounded bg-zinc-800">
-        <div className={clsx('h-full bg-amber-500 transition-all', pct === null && 'w-1/3 animate-pulse')}
+        <div className={clsx('h-full transition-all', paused ? 'bg-zinc-500' : 'bg-amber-500', pct === null && !paused && 'w-1/3 animate-pulse')}
           style={pct !== null ? { width: `${pct}%` } : undefined} />
       </div>
-      <div className="mt-1 truncate text-zinc-500">{job.message ?? 'Starting…'}{pct !== null && ` · ${pct}%`}</div>
+      <div className="mt-1 truncate text-zinc-500">{paused ? 'Paused' : job.message ?? 'Starting…'}{pct !== null && ` · ${pct}%`}</div>
     </div>
   )
 }

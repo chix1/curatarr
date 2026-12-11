@@ -176,6 +176,11 @@ def match(key: str, guid: str, name: str, year: int | None = None):
     return Response(status_code=200)
 
 
+@plex.put("/library/metadata/{key}/analyze")
+def analyze(key: str):
+    return Response(status_code=200)
+
+
 @plex.put("/library/metadata/{key}/refresh")
 def refresh(key: str):
     return Response(status_code=200)
@@ -233,7 +238,37 @@ def sonarr_series():
              "path": f"/tv/{s['title']}"} for s in SHOWS]
 
 
+muxarr = FastAPI()
+MUX = {"conversions": []}
+
+
+@muxarr.get("/api/stats")
+def mux_stats():
+    return {"appVersion": "0.9.0-mock"}
+
+
+@muxarr.post("/api/webhook")
+async def mux_webhook(request: Request):
+    body = await request.json()
+    path = (body.get("movieFile") or body.get("episodeFile") or {}).get("path")
+    MUX["conversions"].insert(0, {"id": len(MUX["conversions"]) + 1, "name": path, "state": "Completed", "progress": 100,
+                                  "sizeDifference": 1000, "filePath": "/media" + (path or "")})
+    return {"ok": True}
+
+
+@muxarr.get("/api/conversions")
+def mux_conversions(filePath: str | None = None):
+    items = [c for c in MUX["conversions"] if not filePath or c["filePath"] == filePath]
+    return {"page": 1, "pageSize": 25, "totalItems": len(items), "totalPages": 1, "items": items[:25]}
+
+
+@muxarr.post("/api/queue")
+def mux_queue(filter: str = "any"):
+    return {"queued": 3, "skipped": 1}
+
+
 if __name__ == "__main__":
     import threading
+    threading.Thread(target=lambda: uvicorn.run(muxarr, port=8183, log_level="warning"), daemon=True).start()
     threading.Thread(target=lambda: uvicorn.run(arr, port=7878, log_level="warning"), daemon=True).start()
     uvicorn.run(plex, port=32400, log_level="warning")

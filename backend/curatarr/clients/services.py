@@ -79,6 +79,10 @@ class PlexClient(ServiceClient):
             params["year"] = year
         return await self.request("PUT", f"/library/metadata/{rating_key}/match", params=params, log=True, **log)
 
+    async def analyze(self, rating_key, **log):
+        """Make Plex read the media file again (codecs, colour, streams)."""
+        return await self.request("PUT", f"/library/metadata/{rating_key}/analyze", log=True, **log)
+
     async def refresh(self, rating_key, **log):
         return await self.request("PUT", f"/library/metadata/{rating_key}/refresh", log=True, **log)
 
@@ -119,6 +123,9 @@ class SonarrClient(ServiceClient):
     async def one_series(self, series_id):
         return await self.get(f"/api/v3/series/{series_id}")
 
+    async def episode_files(self, series_id):
+        return await self.get("/api/v3/episodefile", params={"seriesId": series_id})
+
     async def episodes(self, series_id):
         return await self.get("/api/v3/episode", params={"seriesId": series_id})
 
@@ -144,12 +151,32 @@ class PosterizarrClient(ServiceClient):
         return "Posterizarr"
 
 
+class MuxarrClient(ServiceClient):
+    kind = "muxarr"
+
+    async def test(self):
+        data = await self.get("/api/stats")
+        return f"Muxarr {data.get('appVersion', '')}".strip()
+
+    async def webhook(self, payload: dict, **log):
+        """Same call Radarr/Sonarr make on import: Muxarr processes just that file."""
+        return await self.request("POST", "/api/webhook", json=payload, log=True, **log)
+
+    async def queue_all(self, filter_="any", **log):
+        return await self.request("POST", "/api/queue", params={"filter": filter_}, log=True, **log)
+
+    async def conversions(self, file_path=None):
+        params = {"filePath": file_path} if file_path else None
+        return await self.get("/api/conversions", params=params)
+
+
 CLIENTS = {
     "plex": PlexClient,
     "radarr": RadarrClient,
     "sonarr": SonarrClient,
     "bazarr": BazarrClient,
     "posterizarr": PosterizarrClient,
+    "muxarr": MuxarrClient,
 }
 
 KINDS = list(CLIENTS)

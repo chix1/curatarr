@@ -90,14 +90,5 @@ async def scheduler():
     if pending or (no_mapping and await db.fetchone("SELECT 1 FROM media_file LIMIT 1")):
         from . import scanner
         await jobs.start("scan", "File scan", lambda job: scanner.scan(job, retry_missing=True))
-    while True:
-        hours = max(float(await db.get_setting("sync_interval_hours") or 6), 0.25)
-        last = await db.fetchone("SELECT (julianday('now') - julianday(max(started_at))) * 24 AS age "
-                                 "FROM job WHERE kind='sync'")
-        age = last["age"] if last and last["age"] is not None else None
-        if age is not None and age < hours:
-            await asyncio.sleep(min((hours - age) * 3600, 600))
-            continue
-        if await library.plex_connection():
-            await jobs.start("sync", "Library sync", library.full_sync)
-        await asyncio.sleep(600)
+    from . import automations
+    await automations.loop()
