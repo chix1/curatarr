@@ -19,6 +19,10 @@ docker run -d --name curatarr -p 8611:8611 \
   ghcr.io/chix1/curatarr:latest
 ```
 
+On **Unraid**, use the template in [`unraid/curatarr.xml`](unraid/curatarr.xml): copy it to
+`/boot/config/plugins/dockerMan/templates-user/my-curatarr.xml`, then *Docker → Add Container → Template:
+curatarr*. The `latest` tag follows `main`, so *Check for Updates* picks up every new build.
+
 Or use `docker-compose.yml`. Open `http://<server>:8611` and:
 
 1. **Settings → Connections**: add Plex (URL and [Plex token](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/)),

@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>curatarr</Name>
+  <Repository>ghcr.io/chix1/curatarr:latest</Repository>
+  <Registry>https://github.com/chix1/curatarr/pkgs/container/curatarr</Registry>
+  <Network>bridge</Network>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/chix1/curatarr/issues</Support>
+  <Project>https://github.com/chix1/curatarr</Project>
+  <Overview>Curate your Plex library for forever storage: metadata, subtitles via Bazarr, file replacement via Radarr/Sonarr, AV1 with quality checks, posters via Posterizarr, and locking finished titles.</Overview>
+  <Category>MediaApp:Video MediaServer:Video Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8611]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/chix1/curatarr/main/unraid/curatarr.xml</TemplateURL>
+  <Icon/>
+  <ExtraParams/>
+  <PostArgs/>
+  <Config Name="Web UI port" Target="8611" Default="8611" Mode="tcp" Description="Port for the web interface" Type="Port" Display="always" Required="true" Mask="false">8611</Config>
+  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/curatarr" Mode="rw" Description="Database, settings and image cache" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/curatarr</Config>
+  <Config Name="Media" Target="/media" Default="/mnt/user/data/media" Mode="ro" Description="Your media library. Read-only for now; later steps that write subtitles or converted files will need rw. Map the path Plex uses to /media under Settings → Library." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/data/media</Config>
+  <Config Name="PUID" Target="PUID" Default="99" Description="User id files are written as" Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Description="Group id files are written as" Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
+  <Config Name="TZ" Target="TZ" Default="Etc/UTC" Description="Time zone, e.g. America/New_York" Type="Variable" Display="advanced" Required="false" Mask="false">Etc/UTC</Config>
+</Container>
