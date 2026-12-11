@@ -246,6 +246,15 @@ def tc_segment(sid: str, name: str):
     return Response(data, media_type="video/mp2t")
 
 
+TIMELINE: dict[str, dict] = {}
+
+
+@plex.get("/:/timeline")
+def timeline(request: Request, state: str = "", time: int = 0):
+    TIMELINE[request.headers.get("X-Plex-Session-Identifier", "")] = {"state": state, "time": time}
+    return Response(status_code=200)
+
+
 @plex.get("/transcode/sessions")
 def tc_sessions():
     return {"MediaContainer": {"TranscodeSession": [

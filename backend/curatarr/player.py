@@ -39,7 +39,8 @@ MODES = {
     # and a quarter of the work.
     "direct": {"directStream": 1, "videoQuality": 100, "videoResolution": "1920x1080", "maxVideoBitrate": 200000},
     "1080p": {"directStream": 0, "videoQuality": 100, "videoResolution": "1920x1080", "maxVideoBitrate": 20000},
-    "720p": {"directStream": 0, "videoQuality": 90, "videoResolution": "1280x720", "maxVideoBitrate": 4000},
+    # Default for checking subtitles: enough picture to follow, light for Plex and the browser.
+    "720p": {"directStream": 0, "videoQuality": 60, "videoResolution": "1280x720", "maxVideoBitrate": 2000},
 }
 
 _sessions: dict[str, dict] = {}
@@ -96,7 +97,7 @@ def _streams(decision: dict) -> dict:
     return out
 
 
-async def start(item_id: int, mode: str = "direct", hevc: bool = False) -> dict:
+async def start(item_id: int, mode: str = "720p", hevc: bool = False) -> dict:
     _expire()
     item = await db.fetchone("SELECT id, kind, title, plex_key FROM item WHERE id=?", (item_id,))
     if not item or not item.get("plex_key"):
@@ -113,7 +114,7 @@ async def start(item_id: int, mode: str = "direct", hevc: bool = False) -> dict:
         "subtitles": "none", "audioBoost": 100, "location": "lan", "offset": 0,
         "session": sid, "X-Plex-Session-Identifier": sid,
         "X-Plex-Client-Profile-Extra": _profile_extra(hevc),
-        **MODES.get(mode, MODES["direct"]),
+        **MODES.get(mode, MODES["720p"]),
     }
     base = conn["url"].rstrip("/")
     headers = {**CLIENT_HEADERS, "X-Plex-Token": conn.get("api_key", "")}
@@ -128,8 +129,8 @@ async def start(item_id: int, mode: str = "direct", hevc: bool = False) -> dict:
         decision = resp.json()
     except ValueError:
         decision = {}
-    _sessions[sid] = {"base": base, "headers": headers, "params": params, "item_id": item_id,
-                      "used": time.time()}
+    _sessions[sid] = {"base": base, "headers": {**headers, "X-Plex-Session-Identifier": sid},
+                      "params": params, "item_id": item_id, "plex_key": item["plex_key"], "used": time.time()}
     info = _streams(decision)
     _sessions[sid]["codecs"] = _codecs(info)
     await events.log("plex", f"Player: started {mode} stream of {item['title']} "
@@ -201,11 +202,22 @@ async def proxy(sid: str, path: str, query: str):
     return resp.status_code, ctype or "video/mp2t", resp
 
 
-async def ping(sid: str):
+async def timeline(sid: str, position: float, state: str = "playing", duration: float | None = None):
+    """Tell Plex where playback is, like Plex Web does every few seconds. Plex transcodes a
+    stretch ahead of this position and then rests; without it Plex assumes playback is still
+    at the start, stops transcoding, and the player runs dry."""
     sess = _sessions.get(sid)
     if not sess:
         raise LookupError("Unknown or expired player session")
     sess["used"] = time.time()
+    if state not in ("playing", "paused", "buffering", "stopped"):
+        state = "playing"
+    params = {"ratingKey": sess["plex_key"], "key": f"/library/metadata/{sess['plex_key']}",
+              "state": state, "time": int(max(0.0, position) * 1000), "playbackTime": int(max(0.0, position) * 1000),
+              "hasMDE": 1}
+    if duration:
+        params["duration"] = int(duration * 1000)
+    await _client().get(f"{sess['base']}/:/timeline", params=params, headers=sess["headers"])
     await _client().get(f"{sess['base']}{TRANSCODE}/ping", params={"session": sid}, headers=sess["headers"])
 
 

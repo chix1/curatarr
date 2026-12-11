@@ -125,7 +125,7 @@ function PlayerTest({ itemId }: { itemId: number }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const hlsRef = useRef<Hls | null>(null)
   const sessionRef = useRef<string | null>(null)
-  const [mode, setMode] = useState<Mode>('direct')
+  const [mode, setMode] = useState<Mode>('720p')
   const [note, setNote] = useState<string | null>(null)
   const [diag, setDiag] = useState<string[]>([])
   const [tstatus, setTstatus] = useState<TStatus | null>(null)
@@ -170,11 +170,22 @@ function PlayerTest({ itemId }: { itemId: number }) {
   }, [])
   useEffect(() => { window.addEventListener('pagehide', stop); return () => { window.removeEventListener('pagehide', stop); stop() } }, [stop])
 
-  // Keep the Plex session alive while the page is open.
+  // Report the position to Plex like Plex Web does: Plex transcodes a stretch ahead of it and
+  // rests, so without this it thinks playback is still at the start and the player runs dry.
   useEffect(() => {
     if (!started) return
-    const t = setInterval(() => { if (sessionRef.current) api(`/player/${sessionRef.current}/ping`, { method: 'POST' }).catch(() => {}) }, 30000)
-    return () => clearInterval(t)
+    const v = videoRef.current
+    const report = () => {
+      const sid = sessionRef.current
+      if (!sid || !v) return
+      const state = v.paused ? 'paused' : v.readyState < 3 ? 'buffering' : 'playing'
+      api(`/player/${sid}/timeline`, { method: 'POST', json: { time: v.currentTime, state, duration: isFinite(v.duration) ? v.duration : undefined } }).catch(() => {})
+    }
+    const t = setInterval(report, 5000)
+    const events = ['seeked', 'pause', 'play', 'waiting']
+    events.forEach((e) => v?.addEventListener(e, report))
+    report()
+    return () => { clearInterval(t); events.forEach((e) => v?.removeEventListener(e, report)) }
   }, [started])
 
   // Plex's transcoder speed and the buffer ahead, to tell a slow server from a slow network.
@@ -271,7 +282,7 @@ function PlayerTest({ itemId }: { itemId: number }) {
       const why = useMode === 'direct' ? blocker(s.decision, allowHevc) : null
       if (why && !fellBack.current) {
         fellBack.current = true
-        return start('1080p', at, `Plex wanted to send ${why} unchanged, which this browser can't play. Transcoding instead.`)
+        return start('720p', at, `Plex wanted to send ${why} unchanged, which this browser can't play. Transcoding instead.`)
       }
       const v = videoRef.current!
       if (Hls.isSupported()) {
@@ -294,7 +305,7 @@ function PlayerTest({ itemId }: { itemId: number }) {
           const codecError = /buffer(Append|IncompatibleCodecs|AddCodec)|IncompatibleCodecs/i.test(d.details)
           if (codecError && useMode === 'direct' && !fellBack.current) {
             fellBack.current = true
-            start('1080p', v.currentTime || at, `The browser rejected the direct stream (${d.details}). Transcoding instead.`)
+            start('720p', v.currentTime || at, `The browser rejected the direct stream (${d.details}). Transcoding instead.`)
             return
           }
           setError(`Playback error: ${d.details}${s.decision.video ? ` · video ${s.decision.video.codec} ${s.decision.video.decision}` : ''}${s.decision.audio ? ` · audio ${s.decision.audio.codec} ${s.decision.audio.decision}` : ''}`)
@@ -365,10 +376,10 @@ function PlayerTest({ itemId }: { itemId: number }) {
       <aside className="space-y-4 text-sm">
         <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
           <div className="flex gap-1 rounded-lg border border-zinc-800 bg-zinc-950 p-1">
-            {(['direct', '1080p', '720p'] as const).map((m) => (
+            {(['720p', '1080p', 'direct'] as const).map((m) => (
               <button key={m} onClick={() => setMode(m)} className={clsx('flex-1 rounded-md px-2 py-1 text-xs font-medium',
                 mode === m ? 'bg-zinc-700 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200')}>
-                {m === 'direct' ? 'Direct stream' : `Transcode ${m}`}
+                {m === 'direct' ? 'Direct stream' : m === '720p' ? '720p (light)' : '1080p'}
               </button>
             ))}
           </div>

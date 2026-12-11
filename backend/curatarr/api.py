@@ -847,10 +847,11 @@ async def player_start(body: dict = Body()):
     return await _player(player.start(int(body["item_id"]), body.get("mode") or "direct", bool(body.get("hevc"))))
 
 
-@router.post("/player/{sid}/ping")
-async def player_ping(sid: str):
+@router.post("/player/{sid}/timeline")
+async def player_timeline(sid: str, body: dict = Body()):
     from . import player
-    await _player(player.ping(sid))
+    await _player(player.timeline(sid, float(body.get("time") or 0), body.get("state") or "playing",
+                                  float(body["duration"]) if body.get("duration") else None))
     return {"ok": True}
 
 
