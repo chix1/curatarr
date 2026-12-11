@@ -21,6 +21,7 @@ jobs:
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: false   # the result is in the log; no stored artifact
       - name: No local data files in the tree
         run: |
           if git ls-files | grep -iE '(^|/)(\.env[^/]*|[^/]*\.db(-wal|-shm)?|config/[^/]+)$'; then
@@ -48,6 +49,8 @@ jobs:
             type=semver,pattern={{version}}
             type=sha
       - uses: docker/build-push-action@v6
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: false        # don't store a build record artifact per run
         with:
           context: .
           push: ${{ github.event_name != 'pull_request' }}
