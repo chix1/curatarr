@@ -15,6 +15,7 @@ export type ListItem = {
   sub_langs: string[]; probe_status?: string | null; size?: number; missing_subs: number; not_scanned: number
   hdr: number; av1: number; episode_count?: number; file_count?: number
   dynamic_range?: string | null; video_codec?: string | null; resolution?: string | null; audio_best?: string | null
+  cf_score?: number | null; cf_min?: number | null; cf_cutoff?: number | null; cf_below?: number
   rating?: number | null; audience_rating?: number | null; rating_source?: string | null; audience_rating_source?: string | null
 }
 

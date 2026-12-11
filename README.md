@@ -68,7 +68,12 @@ Curatarr's settings.
 - [x] **Media info** per file in sections (general, video, HDR & colour, audio, subtitles) with a list of
   what to clean up; library filters for dynamic range, resolution, codec, audio format, audio and subtitle
   languages; critic and audience ratings with sorting
-- [ ] **Radarr/Sonarr custom format scores** and **replace a file through interactive search**
+- [x] **Custom format scores** from Radarr/Sonarr on posters, sortable, with a "below CF cutoff" filter
+- [x] **Replace**: the current file as Radarr/Sonarr see it (quality, each custom format with its score, release,
+  history, profile cutoff), interactive search with everything Radarr/Sonarr show (score and quality versus the
+  current file, size, age, peers, indexer, languages, flags, every rejection), grab, and follow the download
+- [ ] **Deep HDR read** for HDR files only: HDR10+ dynamic metadata, MaxCLL/MaxFALL, mastering display,
+  Dolby Vision FEL/MEL and CM version
 - [ ] **3. Subtitles via Bazarr**: search and pick manually, download missing, sync, Bazarr mods for
   clean-up, a manual editor, and a sync check with the video
 - [ ] **4. Replace files**: Radarr/Sonarr interactive search inside Curatarr

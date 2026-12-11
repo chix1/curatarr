@@ -228,6 +228,7 @@ FILTERS = {
     "not_av1": "av1=0", "plex_unmatched": "plex_matched=0", "no_arr": "arr_id IS NULL",
     "unmonitored": "arr_monitored=0",
     "missing_meta": "missing_meta=1",
+    "cf_below": "cf_below=1",
 }
 
 
@@ -258,7 +259,7 @@ def _track_conditions(hdr, codec, res, audio, alang, slang):
 
 
 SORTS = {"title": "title COLLATE NOCASE", "year": "year", "added": "added_at", "size": "size",
-         "rating": "rating", "audience": "audience_rating"}
+         "rating": "rating", "audience": "audience_rating", "cf": "cf_score"}
 
 
 @router.get("/items")
@@ -270,7 +271,10 @@ async def list_items(kind: str = "movie", q: str = "", filter: str = "", sort: s
     langs = await db.get_setting("subtitle_languages") or []
     missing = _missing_condition(langs)
     conds, cparams = _track_conditions(hdr, codec, res, audio, alang, slang)
-    ratings = """CAST(json_extract(i.meta,'$.rating') AS REAL) AS rating,
+    ratings = """i.arr_cf_score AS cf_score, i.arr_cf_min AS cf_min, i.arr_cf_cutoff AS cf_cutoff,
+                 CASE WHEN i.arr_cf_cutoff IS NOT NULL AND coalesce(i.arr_cf_min, i.arr_cf_score) < i.arr_cf_cutoff
+                      THEN 1 ELSE 0 END AS cf_below,
+                 CAST(json_extract(i.meta,'$.rating') AS REAL) AS rating,
                  CAST(json_extract(i.meta,'$.audience_rating') AS REAL) AS audience_rating,
                  json_extract(i.meta,'$.rating_source') AS rating_source,
                  json_extract(i.meta,'$.audience_rating_source') AS audience_rating_source,"""
@@ -330,7 +334,7 @@ async def list_items(kind: str = "movie", q: str = "", filter: str = "", sort: s
         raise HTTPException(422, "Unknown sort")
     sql = f"SELECT * FROM ({base}) WHERE {' AND '.join(where) or '1'}"
     total = (await db.fetchone(f"SELECT count(*) AS n FROM ({sql})", tuple(params)))["n"]
-    nulls = " NULLS LAST" if sort in ("rating", "audience", "year") else ""
+    nulls = " NULLS LAST" if sort in ("rating", "audience", "year", "cf") else ""
     rows = await db.fetchall(f"{sql} ORDER BY {order} {'DESC' if desc else 'ASC'}{nulls}, id LIMIT ? OFFSET ?",
                              (*params, limit, offset))
     for r in rows:
@@ -799,3 +803,25 @@ async def calendar(start: str, end: str):
 async def plexmedia_refresh():
     from . import plexmedia
     return {"job_id": await jobs.start("plexmedia", "Read media info from Plex", plexmedia.refresh_all)}
+
+
+# ---------------------------------------------------------------- replace (interactive search)
+
+@router.get("/items/{item_id}/replace")
+async def replace_current(item_id: int):
+    from . import replace
+    return await _guarded(replace.current(item_id))
+
+
+@router.get("/items/{item_id}/releases")
+async def replace_search(item_id: int, season: int | None = None):
+    from . import replace
+    return await _guarded(replace.search(item_id, season))
+
+
+@router.post("/items/{item_id}/releases/grab")
+async def replace_grab(item_id: int, body: dict = Body()):
+    from . import replace
+    if not body.get("guid"):
+        raise HTTPException(422, "guid required")
+    return {"job_id": await _guarded(replace.grab(item_id, body["guid"]))}

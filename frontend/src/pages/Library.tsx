@@ -9,6 +9,7 @@ import { Badge } from '../components/Badges'
 const FILTERS = [
   { id: 'missing_subs', label: 'Missing subtitles' },
   { id: 'missing_meta', label: 'Missing metadata' },
+  { id: 'cf_below', label: 'Below CF cutoff' },
   { id: 'not_scanned', label: 'Not scanned' },
   { id: 'not_av1', label: 'Not AV1' },
   { id: 'av1', label: 'AV1' },
@@ -21,7 +22,7 @@ const FILTERS = [
 const SORTS = [
   { id: 'title', label: 'Title' }, { id: 'added', label: 'Recently added' },
   { id: 'year', label: 'Year' }, { id: 'size', label: 'Size' },
-  { id: 'rating', label: 'Critic rating' }, { id: 'audience', label: 'Audience rating' },
+  { id: 'rating', label: 'Critic rating' }, { id: 'audience', label: 'Audience rating' }, { id: 'cf', label: 'CF score' },
 ]
 
 type Facet = { value: string; label: string; count: number }
@@ -182,6 +183,12 @@ function Card({ item, langs }: { item: ListItem; langs: string[] }) {
         <div className="absolute left-1.5 top-1.5 flex flex-col items-start gap-1">
           {!item.plex_matched && <Badge tone="bad">Unmatched</Badge>}
           {item.arr_monitored === 0 && <Badge tone="info" title="Not monitored in Radarr/Sonarr">Unmonitored</Badge>}
+          {item.cf_score != null && (
+            <Badge tone={item.cf_score < 0 ? 'bad' : item.cf_below ? 'warn' : 'good'}
+              title={`Custom format score${item.cf_cutoff != null ? ` · cutoff ${item.cf_cutoff}` : ''}`}>
+              CF {isShow && item.cf_min != null && item.cf_min !== item.cf_score ? `${item.cf_min}–${item.cf_score}` : item.cf_score}
+            </Badge>
+          )}
         </div>
         <div className="absolute right-1.5 top-1.5 flex flex-col items-end gap-1">
           {res && <Badge>{res}</Badge>}

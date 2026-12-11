@@ -189,6 +189,13 @@ async def _migrate(conn):
         await conn.execute("ALTER TABLE media_file ADD COLUMN plex_size INTEGER")
     if "nlink" not in cols:
         await conn.execute("ALTER TABLE media_file ADD COLUMN nlink INTEGER")
+    async with conn.execute("PRAGMA table_info(item)") as cur:
+        item_cols = {r[1] for r in await cur.fetchall()}
+    for col in ("arr_conn_id", "arr_cf_score", "arr_cf_min", "arr_cf_cutoff", "arr_profile_id"):
+        if col not in item_cols:
+            await conn.execute(f"ALTER TABLE item ADD COLUMN {col} INTEGER")
+    if "arr_cf" not in item_cols:
+        await conn.execute("ALTER TABLE item ADD COLUMN arr_cf TEXT")
     async with conn.execute("PRAGMA table_info(job)") as cur:
         job_cols = {r[1] for r in await cur.fetchall()}
     if "automation_id" not in job_cols:

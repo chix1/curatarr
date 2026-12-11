@@ -248,10 +248,15 @@ def radarr_movies():
                         "monitored": True, "path": f"/movies/{m['file'].rsplit('/', 1)[0]}", "hasFile": True,
                         "movieFile": {"path": f"/movies/{m['file']}", "quality": {"quality": {"name": "Bluray-2160p"}}}})
             continue
-        out.append({"id": i + 1, "title": m["title"], "tmdbId": int(m["tmdb"]), "monitored": i != 1,
+        out.append({"id": i + 1, "title": m["title"], "year": m["year"], "tmdbId": int(m["tmdb"]), "imdbId": m["imdb"],
+                    "monitored": i != 1, "qualityProfileId": 1, "titleSlug": m["title"].lower().replace(" ", "-"),
                     "path": f"/movies/{m['title']}", "hasFile": True,
-                    "movieFile": {"path": f"/movies/{m['file']}",
-                                  "quality": {"quality": {"name": "Bluray-2160p" if i == 2 else "Bluray-1080p"}}}})
+                    "movieFile": {"id": 100 + i, "path": f"/movies/{m['file']}", "size": 4_000_000_000, "releaseGroup": "GRP",
+                                  "sceneName": f"{m['title']}.2160p.UHD.BluRay.x265-GRP", "dateAdded": "2025-03-01T12:00:00Z",
+                                  "customFormatScore": [1750, 0, 2300][i % 3],
+                                  "customFormats": [[{"id": 1, "name": "HDR10"}, {"id": 2, "name": "x265 (HD)"}], [], [{"id": 3, "name": "DV HDR10"}, {"id": 4, "name": "TrueHD Atmos"}]][i % 3],
+                                  "mediaInfo": {"videoCodec": "x265", "videoDynamicRangeType": "HDR10", "audioCodec": "TrueHD Atmos", "audioChannels": 7.1, "resolution": "3840x2160"},
+                                  "quality": {"quality": {"id": 19 if i == 2 else 7, "name": "Bluray-2160p" if i == 2 else "Bluray-1080p"}, "revision": {"version": 1}}}})
     out.append({"id": 98, "title": "Wanted Only", "tmdbId": 2, "monitored": True, "hasFile": False})
     out.append({"id": 99, "title": "Downloaded Elsewhere", "year": 2020, "tmdbId": 3, "titleSlug": "downloaded-elsewhere",
                 "monitored": True, "hasFile": True, "path": "/movies/movies/Downloaded Elsewhere (2020)",
@@ -277,10 +282,101 @@ def radarr_movie(movie_id: int):
     return m
 
 
+PROFILE = {"id": 1, "name": "UHD Remux", "upgradeAllowed": True, "cutoff": 31, "cutoffFormatScore": 2000, "minFormatScore": 0,
+           "items": [{"quality": {"id": 7, "name": "Bluray-1080p"}, "allowed": True}, {"quality": {"id": 19, "name": "Bluray-2160p"}, "allowed": True},
+                     {"quality": {"id": 31, "name": "Remux-2160p"}, "allowed": True}],
+           "formatItems": [{"format": 1, "name": "HDR10", "score": 500}, {"format": 2, "name": "x265 (HD)", "score": -10000},
+                           {"format": 3, "name": "DV HDR10", "score": 1500}, {"format": 4, "name": "TrueHD Atmos", "score": 800},
+                           {"format": 5, "name": "Remux Tier 01", "score": 1700}]}
+
+
+@arr.get("/api/v3/qualityprofile")
+def profiles():
+    return [PROFILE]
+
+
+@arr.get("/api/v3/release")
+def releases(movieId: int | None = None, seriesId: int | None = None, seasonNumber: int | None = None, episodeId: int | None = None):
+    base = [
+        {"guid": "r1", "indexerId": 1, "indexer": "TrackerOne", "title": "Movie.2016.2160p.UHD.BluRay.REMUX.DV.HDR10.HEVC.TrueHD.7.1.Atmos-FraMeSToR",
+         "protocol": "torrent", "size": 62_000_000_000, "age": 400, "ageHours": 9600, "seeders": 41, "leechers": 2,
+         "quality": {"quality": {"id": 31, "name": "Remux-2160p"}, "revision": {"version": 1}}, "customFormatScore": 4000,
+         "customFormats": [{"id": 3, "name": "DV HDR10"}, {"id": 4, "name": "TrueHD Atmos"}, {"id": 5, "name": "Remux Tier 01"}],
+         "approved": True, "rejected": False, "rejections": [], "downloadAllowed": True, "languages": [{"name": "English"}],
+         "releaseGroup": "FraMeSToR", "indexerFlags": ["freeleech"], "infoUrl": "https://example.invalid/r1"},
+        {"guid": "r2", "indexerId": 2, "indexer": "UsenetOne", "title": "Movie.2016.1080p.BluRay.x265-LQ",
+         "protocol": "usenet", "size": 3_000_000_000, "age": 1200, "ageHours": 28800,
+         "quality": {"quality": {"id": 7, "name": "Bluray-1080p"}, "revision": {"version": 1}}, "customFormatScore": -9500,
+         "customFormats": [{"id": 1, "name": "HDR10"}, {"id": 2, "name": "x265 (HD)"}],
+         "approved": False, "rejected": True, "rejections": ["Custom Formats x265 (HD) have score -9500 below minimum 0",
+                                                             "Existing file on disk is of equal or higher preference"],
+         "downloadAllowed": True, "languages": [{"name": "English"}], "releaseGroup": "LQ"},
+        {"guid": "r3", "indexerId": 1, "indexer": "TrackerOne", "title": "Movie.2016.2160p.WEB-DL.DDP5.1.Atmos.DV.HDR10-NEW",
+         "protocol": "torrent", "size": 21_000_000_000, "age": 0, "ageHours": 3, "ageMinutes": 180, "seeders": 5, "leechers": 30,
+         "quality": {"quality": {"id": 19, "name": "Bluray-2160p"}, "revision": {"version": 2}}, "customFormatScore": 1500,
+         "customFormats": [{"id": 3, "name": "DV HDR10"}], "approved": False, "temporarilyRejected": True, "rejected": True,
+         "rejections": ["Waiting for better quality release (delay profile)"], "downloadAllowed": True,
+         "languages": [{"name": "English"}, {"name": "Swedish"}], "releaseGroup": "NEW", "fullSeason": seasonNumber is not None},
+    ]
+    return base
+
+
+GRABBED = []
+
+
+@arr.post("/api/v3/release")
+async def grab(request: Request):
+    GRABBED.append(await request.json())
+    return {"ok": True}
+
+
+@arr.get("/api/v3/queue")
+def queue(movieIds: int | None = None, seriesIds: int | None = None):
+    recs = [{"title": "Movie.2016.2160p.UHD.BluRay.REMUX.DV.HDR10.HEVC.TrueHD.7.1.Atmos-FraMeSToR", "status": "downloading",
+             "trackedDownloadState": "downloading", "size": 62_000_000_000, "sizeleft": 31_000_000_000, "timeleft": "00:12:00",
+             "quality": {"quality": {"name": "Remux-2160p"}}, "statusMessages": []}] if GRABBED else []
+    return {"records": recs}
+
+
+@arr.get("/api/v3/history/movie")
+def history_movie(movieId: int):
+    return [{"date": "2025-03-01T12:00:00Z", "eventType": "grabbed", "sourceTitle": "Movie.2016.2160p.UHD.BluRay.x265-GRP",
+             "quality": {"quality": {"name": "Bluray-2160p"}}, "customFormatScore": 1750, "data": {"indexer": "TrackerOne", "downloadClient": "qBittorrent"}},
+            {"date": "2025-03-01T13:00:00Z", "eventType": "downloadFolderImported", "sourceTitle": "Movie.2016.2160p.UHD.BluRay.x265-GRP",
+             "quality": {"quality": {"name": "Bluray-2160p"}}, "data": {}}]
+
+
+@arr.get("/api/v3/history/series")
+def history_series(seriesId: int):
+    return []
+
+
+@arr.get("/api/v3/series/{series_id}")
+def one_series(series_id: int):
+    return {**sonarr_series()[0], "qualityProfileId": 1}
+
+
+@arr.get("/api/v3/episode")
+def sonarr_episodes(seriesId: int):
+    out = []
+    for i, (season, ep, title) in enumerate(SHOWS[0]["episodes"]):
+        out.append({"id": 500 + i, "seasonNumber": season, "episodeNumber": ep, "title": title, "episodeFileId": 600 + i, "hasFile": True})
+    return out
+
+
+@arr.get("/api/v3/episodefile")
+def sonarr_episode_files(seriesId: int):
+    s = SHOWS[0]
+    return [{"id": 600 + i, "seasonNumber": season, "path": f"/tv/{s['title']}/Season {season:02d}/{s['title']} - S{season:02d}E{ep:02d}.mkv",
+             "customFormatScore": [1200, 300, 2500][i], "customFormats": [{"id": 1, "name": "HDR10"}],
+             "quality": {"quality": {"name": "WEBDL-1080p"}}, "size": 2_000_000_000}
+            for i, (season, ep, _) in enumerate(s["episodes"])]
+
+
 @arr.get("/api/v3/series")
 def sonarr_series():
-    return [{"id": 1, "title": s["title"], "tvdbId": int(s["tvdb"]), "monitored": True,
-             "path": f"/tv/{s['title']}"} for s in SHOWS]
+    return [{"id": 1, "title": s["title"], "year": s["year"], "tvdbId": int(s["tvdb"]), "monitored": True, "qualityProfileId": 1,
+             "titleSlug": s["title"].lower(), "path": f"/tv/{s['title']}", "statistics": {"episodeFileCount": 3}} for s in SHOWS]
 
 
 muxarr = FastAPI()

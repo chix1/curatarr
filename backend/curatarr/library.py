@@ -1,6 +1,8 @@
 """Import the library from Plex and link it to Radarr and Sonarr by TMDB/TVDB id."""
+import asyncio
 import json
 import re
+from pathlib import Path
 
 from . import db, events, jobs
 from .clients import ServiceError, client_for
@@ -173,11 +175,30 @@ async def index_other_sections(plex, sections):
     await db.commit()
 
 
+async def _profiles(client):
+    try:
+        return {p["id"]: p for p in await client.quality_profiles() or []}
+    except ServiceError:
+        return {}
+
+
+def _cf(file: dict | None, profile: dict | None):
+    """Custom formats of a file with the score each one gets in the profile."""
+    if not file:
+        return None
+    scores = {f.get("format"): f.get("score", 0) for f in (profile or {}).get("formatItems", []) or []}
+    formats = [{"name": c.get("name"), "score": scores.get(c.get("id"), 0)} for c in file.get("customFormats") or []]
+    formats.sort(key=lambda f: -abs(f["score"]))
+    return {"score": file.get("customFormatScore"), "formats": formats,
+            "release_group": file.get("releaseGroup"), "quality": ((file.get("quality") or {}).get("quality") or {}).get("name")}
+
+
 async def sync_arr(job: jobs.Job):
     """Link Plex items to Radarr movies and Sonarr series. Plex stays the source of the library."""
     for conn in await connections("radarr"):
         radarr = client_for(conn)
         movies = await radarr.movies()
+        profiles = await _profiles(radarr)
         by_tmdb = {str(m.get("tmdbId")): m for m in movies if m.get("tmdbId")}
         rows = await db.fetchall("SELECT id, tmdb_id FROM item WHERE kind='movie'")
         statements, linked = [], 0
@@ -188,8 +209,13 @@ async def sync_arr(job: jobs.Job):
             linked += 1
             mf = m.get("movieFile") or {}
             quality = ((mf.get("quality") or {}).get("quality") or {}).get("name")
-            statements.append(("UPDATE item SET arr_id=?, arr_monitored=?, arr_path=?, arr_quality=? WHERE id=?",
-                               (m["id"], int(bool(m.get("monitored"))), mf.get("path") or m.get("path"), quality, r["id"])))
+            profile = profiles.get(m.get("qualityProfileId"))
+            cf = _cf(mf, profile) if mf else None
+            statements.append(("UPDATE item SET arr_id=?, arr_monitored=?, arr_path=?, arr_quality=?, arr_conn_id=?, "
+                               "arr_cf_score=?, arr_cf_min=?, arr_cf=?, arr_profile_id=?, arr_cf_cutoff=? WHERE id=?",
+                               (m["id"], int(bool(m.get("monitored"))), mf.get("path") or m.get("path"), quality, conn["id"],
+                                (cf or {}).get("score"), (cf or {}).get("score"), json.dumps(cf) if cf else None,
+                                m.get("qualityProfileId"), (profile or {}).get("cutoffFormatScore"), r["id"])))
         catalog = [("DELETE FROM arr_item WHERE conn_id=?", (conn["id"],))]
         for m in movies:
             mf = m.get("movieFile") or {}
@@ -199,13 +225,15 @@ async def sync_arr(job: jobs.Job):
                              m.get("titleSlug"), m.get("path"), mf.get("path"), 1 if m.get("hasFile") else 0,
                              mf.get("size") or m.get("sizeOnDisk"), int(bool(m.get("monitored"))))))
         catalog += await _unmapped_folders(radarr, conn)
-        await db.executemany([("UPDATE item SET arr_id=NULL, arr_monitored=NULL, arr_path=NULL, arr_quality=NULL "
-                               "WHERE kind='movie'", ())] + statements + catalog)
+        await db.executemany([("UPDATE item SET arr_id=NULL, arr_monitored=NULL, arr_path=NULL, arr_quality=NULL, "
+                               "arr_conn_id=NULL, arr_cf_score=NULL, arr_cf_min=NULL, arr_cf=NULL, arr_profile_id=NULL, "
+                               "arr_cf_cutoff=NULL WHERE kind='movie'", ())] + statements + catalog)
         await job.log("radarr", f"{conn['name']}: {len(movies)} movies in Radarr, {linked} linked to Plex by TMDB id",
                       level="success")
     for conn in await connections("sonarr"):
         sonarr = client_for(conn)
         series = await sonarr.series()
+        profiles = await _profiles(sonarr)
         by_tvdb = {str(s.get("tvdbId")): s for s in series if s.get("tvdbId")}
         rows = await db.fetchall("SELECT id, tvdb_id FROM item WHERE kind='show'")
         statements, linked = [], 0
@@ -214,8 +242,11 @@ async def sync_arr(job: jobs.Job):
             if not s:
                 continue
             linked += 1
-            statements.append(("UPDATE item SET arr_id=?, arr_monitored=?, arr_path=? WHERE id=?",
-                               (s["id"], int(bool(s.get("monitored"))), s.get("path"), r["id"])))
+            profile = profiles.get(s.get("qualityProfileId"))
+            statements.append(("UPDATE item SET arr_id=?, arr_monitored=?, arr_path=?, arr_conn_id=?, arr_profile_id=?, "
+                               "arr_cf_cutoff=? WHERE id=?",
+                               (s["id"], int(bool(s.get("monitored"))), s.get("path"), conn["id"], s.get("qualityProfileId"),
+                                (profile or {}).get("cutoffFormatScore"), r["id"])))
         catalog = [("DELETE FROM arr_item WHERE conn_id=?", (conn["id"],))]
         for s_ in series:
             st = s_.get("statistics") or {}
@@ -225,10 +256,44 @@ async def sync_arr(job: jobs.Job):
                              _s(s_.get("tvdbId")), s_.get("titleSlug"), s_.get("path"), st.get("episodeFileCount") or 0,
                              st.get("sizeOnDisk"), int(bool(s_.get("monitored"))))))
         catalog += await _unmapped_folders(sonarr, conn)
-        await db.executemany([("UPDATE item SET arr_id=NULL, arr_monitored=NULL, arr_path=NULL WHERE kind='show'", ())]
+        await db.executemany([("UPDATE item SET arr_id=NULL, arr_monitored=NULL, arr_path=NULL, arr_conn_id=NULL, "
+                               "arr_profile_id=NULL, arr_cf_cutoff=NULL WHERE kind='show'", ())]
                              + statements + catalog)
+        await _sonarr_scores(job, sonarr, conn, by_tvdb, profiles)
         await job.log("sonarr", f"{conn['name']}: {len(series)} series in Sonarr, {linked} linked to Plex by TVDB id",
                       level="success")
+
+
+async def _sonarr_scores(job, sonarr, conn, by_tvdb, profiles):
+    """Custom format score per episode file (one request per series, four at a time)."""
+    shows = await db.fetchall("SELECT id, tvdb_id FROM item WHERE kind='show' AND arr_conn_id=?", (conn["id"],))
+    sem = asyncio.Semaphore(4)
+    await job.message(f"Sonarr: custom format scores for {len(shows)} series")
+
+    async def one(show):
+        s = by_tvdb.get(str(show["tvdb_id"]))
+        async with sem:
+            try:
+                files = await sonarr.episode_files(s["id"])
+            except ServiceError:
+                return
+        profile = profiles.get(s.get("qualityProfileId"))
+        by_name = {Path(f.get("path") or "").name: f for f in files or []}
+        eps = await db.fetchall("SELECT e.id, mf.plex_path FROM item e JOIN media_file mf ON mf.item_id=e.id "
+                                "WHERE e.parent_id=?", (show["id"],))
+        scores = []
+        for e in eps:
+            f = by_name.get(Path(e["plex_path"]).name)
+            cf = _cf(f, profile) if f else None
+            if cf and cf["score"] is not None:
+                scores.append(cf["score"])
+            await db.execute_nocommit("UPDATE item SET arr_cf_score=?, arr_cf=?, arr_quality=? WHERE id=?",
+                                      ((cf or {}).get("score"), json.dumps(cf) if cf else None, (cf or {}).get("quality"), e["id"]))
+        await db.execute_nocommit("UPDATE item SET arr_cf_score=?, arr_cf_min=? WHERE id=?",
+                                  (max(scores) if scores else None, min(scores) if scores else None, show["id"]))
+
+    await asyncio.gather(*(one(s) for s in shows if by_tvdb.get(str(s["tvdb_id"]))))
+    await db.commit()
 
 
 def _s(v):

@@ -12,8 +12,9 @@ import ActivityList from '../components/ActivityList'
 import MetadataEditor from '../components/MetadataEditor'
 import FixMatch from '../components/FixMatch'
 import MediaInfo from '../components/MediaInfo'
+import Replace from '../components/Replace'
 
-type Tab = 'overview' | 'files' | 'episodes' | 'activity'
+type Tab = 'overview' | 'files' | 'episodes' | 'replace' | 'activity'
 
 export default function Detail() {
   const id = Number(useParams().id)
@@ -32,8 +33,8 @@ export default function Detail() {
   const current: Tab = tab ?? (isShow ? 'episodes' : 'overview')
   const file = item.files[0]
   const tabs: [Tab, string][] = isShow
-    ? [['episodes', `Episodes (${item.episodes?.length ?? 0})`], ['overview', 'Overview'], ['activity', 'Activity']]
-    : [['overview', 'Overview'], ['files', `Media info${item.files.length > 1 ? ` (${item.files.length} files)` : ''}`], ['activity', 'Activity']]
+    ? [['episodes', `Episodes (${item.episodes?.length ?? 0})`], ['overview', 'Overview'], ['replace', 'Replace'], ['activity', 'Activity']]
+    : [['overview', 'Overview'], ['files', `Media info${item.files.length > 1 ? ` (${item.files.length} files)` : ''}`], ['replace', 'Replace'], ['activity', 'Activity']]
   const backTo = item.parent ? `/item/${item.parent.id}` : isShow ? '/series' : '/movies'
   const hasArt = !!(item.plex_art || item.parent)
 
@@ -99,6 +100,7 @@ export default function Detail() {
         {current === 'overview' && <Overview item={item} />}
         {current === 'files' && item.files.map((f) => <MediaInfo key={f.id} file={f} languages={item.languages} itemId={item.id} />)}
         {current === 'episodes' && <Episodes episodes={item.episodes ?? []} languages={item.languages} />}
+        {current === 'replace' && <Replace itemId={item.id} kind={item.kind} />}
         {current === 'activity' && <ItemActivity id={item.id} />}
       </div>
     </div>
@@ -123,6 +125,8 @@ function StatusChips({ item, file }: { item: Item; file?: MediaFile }) {
         ? <Badge tone={item.arr_monitored ? 'neutral' : 'info'}>{item.kind === 'movie' ? 'Radarr' : 'Sonarr'} · {item.arr_monitored ? 'monitored' : 'unmonitored'}</Badge>
         : <Badge tone="warn">Not in {item.kind === 'movie' ? 'Radarr' : 'Sonarr'}</Badge>)}
       {item.arr_quality && <Badge>{item.arr_quality}</Badge>}
+      {(item as any).arr_cf_score != null && <Badge tone={(item as any).arr_cf_score < 0 ? 'bad' : (item as any).arr_cf_cutoff != null && (item as any).arr_cf_score < (item as any).arr_cf_cutoff ? 'warn' : 'good'}
+        title={(item as any).arr_cf_cutoff != null ? `Cutoff ${(item as any).arr_cf_cutoff}` : undefined}>CF {(item as any).arr_cf_score}</Badge>}
       {v && <Badge>{(v as any).resolution ?? resolution(v)}</Badge>}
       {v?.codec && <Badge tone={v.codec === 'av1' ? 'accent' : 'neutral'}>{(v as any).codec_name ?? v.codec}</Badge>}
       {(v as any)?.dynamic_range && (v as any).dynamic_range !== 'SDR' && <Badge tone="warn">{(v as any).dynamic_range}</Badge>}

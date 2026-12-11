@@ -109,6 +109,21 @@ class RadarrClient(ServiceClient):
     async def movie(self, movie_id):
         return await self.get(f"/api/v3/movie/{movie_id}")
 
+    async def quality_profiles(self):
+        return await self.get("/api/v3/qualityprofile")
+
+    async def releases(self, movie_id, **log):
+        return await self.request("GET", "/api/v3/release", params={"movieId": movie_id}, timeout=240, log=True, **log)
+
+    async def grab(self, guid, indexer_id, **log):
+        return await self.request("POST", "/api/v3/release", json={"guid": guid, "indexerId": indexer_id}, timeout=60, log=True, **log)
+
+    async def queue_for(self, movie_id):
+        return await self.get("/api/v3/queue", params={"movieIds": movie_id, "includeMovie": False, "pageSize": 50})
+
+    async def history_for(self, movie_id):
+        return await self.get("/api/v3/history/movie", params={"movieId": movie_id})
+
 
 class SonarrClient(ServiceClient):
     kind = "sonarr"
@@ -125,6 +140,22 @@ class SonarrClient(ServiceClient):
 
     async def episode_files(self, series_id):
         return await self.get("/api/v3/episodefile", params={"seriesId": series_id})
+
+    async def quality_profiles(self):
+        return await self.get("/api/v3/qualityprofile")
+
+    async def releases(self, *, episode_id=None, series_id=None, season=None, **log):
+        params = {"episodeId": episode_id} if episode_id else {"seriesId": series_id, "seasonNumber": season}
+        return await self.request("GET", "/api/v3/release", params=params, timeout=240, log=True, **log)
+
+    async def grab(self, guid, indexer_id, **log):
+        return await self.request("POST", "/api/v3/release", json={"guid": guid, "indexerId": indexer_id}, timeout=60, log=True, **log)
+
+    async def queue_for(self, series_id):
+        return await self.get("/api/v3/queue", params={"seriesIds": series_id, "pageSize": 100})
+
+    async def history_for(self, series_id):
+        return await self.get("/api/v3/history/series", params={"seriesId": series_id})
 
     async def episodes(self, series_id):
         return await self.get("/api/v3/episode", params={"seriesId": series_id})
