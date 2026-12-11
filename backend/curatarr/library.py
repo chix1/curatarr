@@ -37,6 +37,14 @@ def _matched(row: dict) -> int:
     return 0 if (not guid or guid.startswith("local://") or "agents.none://" in guid) else 1
 
 
+def _rating_source(image):
+    """'rottentomatoes://image.rating.ripe' → 'Rotten Tomatoes', 'imdb://image.rating' → 'IMDb' …"""
+    if not image:
+        return None
+    src = image.split("://")[0]
+    return {"rottentomatoes": "Rotten Tomatoes", "imdb": "IMDb", "themoviedb": "TMDB", "tmdb": "TMDB"}.get(src, src)
+
+
 def _meta(row: dict) -> dict:
     keep = {
         "originally_available": row.get("originallyAvailableAt"),
@@ -45,6 +53,10 @@ def _meta(row: dict) -> dict:
         "tagline": row.get("tagline"),
         "rating": row.get("rating"),
         "audience_rating": row.get("audienceRating"),
+        "rating_source": _rating_source(row.get("ratingImage")),
+        "audience_rating_source": _rating_source(row.get("audienceRatingImage")),
+        "rating_image": row.get("ratingImage"),
+        "audience_rating_image": row.get("audienceRatingImage"),
         "duration_ms": row.get("duration"),
         "genres": [g["tag"] for g in row.get("Genre", []) or []],
         "directors": [g["tag"] for g in row.get("Director", []) or []],

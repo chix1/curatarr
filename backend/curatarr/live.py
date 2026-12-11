@@ -90,5 +90,9 @@ async def scheduler():
     if pending or (no_mapping and await db.fetchone("SELECT 1 FROM media_file LIMIT 1")):
         from . import scanner
         await jobs.start("scan", "File scan", lambda job: scanner.scan(job, retry_missing=True))
+    # Files read before Curatarr took media info from Plex: refresh them from Plex once (API only).
+    if await db.fetchone("SELECT 1 FROM media_file WHERE probe_status='ok' AND source IS NULL LIMIT 1"):
+        from . import plexmedia
+        await jobs.start("plexmedia", "Read media info from Plex", lambda job: plexmedia.refresh_all(job, only_missing=True))
     from . import automations
     await automations.loop()

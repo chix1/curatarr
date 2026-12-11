@@ -21,7 +21,23 @@ const FILTERS = [
 const SORTS = [
   { id: 'title', label: 'Title' }, { id: 'added', label: 'Recently added' },
   { id: 'year', label: 'Year' }, { id: 'size', label: 'Size' },
+  { id: 'rating', label: 'Critic rating' }, { id: 'audience', label: 'Audience rating' },
 ]
+
+type Facet = { value: string; label: string; count: number }
+const SELECTS: { key: string; label: string; facet: string; special?: Facet[] }[] = [
+  { key: 'hdr', label: 'Dynamic range', facet: 'hdr', special: [{ value: 'HDR', label: 'Any HDR', count: 0 }, { value: 'DV', label: 'Any Dolby Vision', count: 0 }] },
+  { key: 'res', label: 'Resolution', facet: 'res' },
+  { key: 'codec', label: 'Video codec', facet: 'codec' },
+  { key: 'audio', label: 'Best audio', facet: 'audio' },
+  { key: 'alang', label: 'Audio language', facet: 'alang' },
+  { key: 'slang', label: 'Subtitles', facet: 'slang' },
+]
+
+export function ratingText(value?: number | null, source?: string | null) {
+  if (value == null) return null
+  return source === 'Rotten Tomatoes' ? `${Math.round(value * 10)}%` : value.toFixed(1)
+}
 
 const PAGE = 60
 
@@ -48,10 +64,13 @@ export default function Library({ kind }: { kind: 'movie' | 'show' }) {
     update({ f: [...set].join(',') || null })
   }
 
+  const track = SELECTS.map((x) => [x.key, params.get(x.key) ?? ''] as const).filter(([, v]) => v)
+  const trackQs = track.map(([k, v]) => `&${k}=${encodeURIComponent(v)}`).join('')
+  const facets = useQuery({ queryKey: ['items', 'facets', kind], queryFn: () => api<Record<string, Facet[]>>(`/facets?kind=${kind}`) })
   const query = useInfiniteQuery({
-    queryKey: ['items', kind, debounced, filters.join(','), sort, desc],
+    queryKey: ['items', kind, debounced, filters.join(','), sort, desc, trackQs],
     queryFn: ({ pageParam }) => api<{ total: number; items: ListItem[]; languages: string[] }>(
-      `/items?kind=${kind}&q=${encodeURIComponent(debounced)}&filter=${filters.join(',')}&sort=${sort}&desc=${desc}&offset=${pageParam}&limit=${PAGE}`),
+      `/items?kind=${kind}&q=${encodeURIComponent(debounced)}&filter=${filters.join(',')}&sort=${sort}&desc=${desc}${trackQs}&offset=${pageParam}&limit=${PAGE}`),
     initialPageParam: 0,
     getNextPageParam: (last, pages) => pages.length * PAGE < last.total ? pages.length * PAGE : undefined,
   })
@@ -97,7 +116,27 @@ export default function Library({ kind }: { kind: 'movie' | 'show' }) {
         </div>
       </div>
 
-      <div className="mt-4 flex flex-wrap gap-2">
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        {SELECTS.map((sel) => {
+          const value = params.get(sel.key) ?? ''
+          const options = facets.data?.[sel.facet] ?? []
+          return (
+            <select key={sel.key} value={value} onChange={(e) => update({ [sel.key]: e.target.value || null })}
+              className={clsx('rounded-lg border px-2.5 py-1.5 text-xs outline-none',
+                value ? 'border-amber-500/60 bg-amber-500/10 text-amber-200' : 'border-zinc-800 bg-zinc-900 text-zinc-400')}>
+              <option value="">{sel.label}</option>
+              {sel.special?.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              {options.map((o) => <option key={o.value} value={o.value}>{sel.key === 'slang' ? `Has ${o.label}` : o.label} ({o.count})</option>)}
+              {sel.key === 'slang' && options.map((o) => <option key={`!${o.value}`} value={`!${o.value}`}>Missing {o.label}</option>)}
+            </select>
+          )
+        })}
+        {track.length > 0 && (
+          <button onClick={() => update(Object.fromEntries(SELECTS.map((x) => [x.key, null])))} className="text-xs text-zinc-500 hover:text-zinc-200">Clear</button>
+        )}
+      </div>
+
+      <div className="mt-2 flex flex-wrap gap-2">
         {FILTERS.map((f) => (
           <button key={f.id} onClick={() => toggle(f.id)} className={clsx(
             'rounded-full border px-3 py-1 text-xs font-medium transition',
@@ -127,8 +166,9 @@ export default function Library({ kind }: { kind: 'movie' | 'show' }) {
 
 function Card({ item, langs }: { item: ListItem; langs: string[] }) {
   const [err, setErr] = useState(false)
-  const res = resolution(item.video)
+  const res = item.resolution ?? resolution(item.video)
   const isShow = item.kind === 'show'
+  const dr = (item.dynamic_range ?? '').split(',').filter((d) => d && d !== 'SDR')
   const missingLangs = isShow ? [] : langs.filter((l) => !item.sub_langs.includes(l))
 
   return (
@@ -145,8 +185,9 @@ function Card({ item, langs }: { item: ListItem; langs: string[] }) {
         </div>
         <div className="absolute right-1.5 top-1.5 flex flex-col items-end gap-1">
           {res && <Badge>{res}</Badge>}
-          {item.video?.codec && <Badge tone={item.video.codec === 'av1' ? 'accent' : 'neutral'}>{item.video.codec}</Badge>}
-          {(item.video?.hdr || (isShow && item.hdr > 0)) && <Badge tone="warn">{item.video?.hdr?.replace('Dolby Vision', 'DV') ?? 'HDR'}</Badge>}
+          {item.video_codec && <Badge tone={item.video_codec === 'AV1' ? 'accent' : 'neutral'}>{item.video_codec}</Badge>}
+          {dr.slice(0, 1).map((d) => <Badge key={d} tone="warn">{d}</Badge>)}
+          {item.audio_best && <Badge>{item.audio_best}</Badge>}
         </div>
 
         <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent p-2 pt-8">
@@ -162,7 +203,11 @@ function Card({ item, langs }: { item: ListItem; langs: string[] }) {
       </div>
       <div className="mt-2 px-0.5">
         <div className="truncate text-sm font-medium text-zinc-200">{item.title}</div>
-        <div className="text-xs text-zinc-500">{item.year ?? ''}{isShow && item.episode_count ? ` · ${item.episode_count} episodes` : ''}</div>
+        <div className="flex items-center gap-2 text-xs text-zinc-500">
+          <span>{item.year ?? ''}{isShow && item.episode_count ? ` · ${item.episode_count} ep` : ''}</span>
+          {item.rating != null && <span title={`Critics (${item.rating_source ?? 'Plex'})`} className="text-zinc-400">● {ratingText(item.rating, item.rating_source)}</span>}
+          {item.audience_rating != null && <span title={`Audience (${item.audience_rating_source ?? 'Plex'})`} className="text-zinc-400">♥ {ratingText(item.audience_rating, item.audience_rating_source)}</span>}
+        </div>
       </div>
     </Link>
   )

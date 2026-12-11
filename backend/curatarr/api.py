@@ -231,31 +231,78 @@ FILTERS = {
 }
 
 
+def _track_conditions(hdr, codec, res, audio, alang, slang):
+    """Conditions on a media_file row aliased mf, with their parameters."""
+    conds, params = [], []
+    if hdr:
+        if hdr == "HDR":
+            conds.append("mf.dynamic_range IS NOT NULL AND mf.dynamic_range<>'SDR'")
+        elif hdr == "DV":
+            conds.append("mf.dynamic_range LIKE 'DV%'")
+        else:
+            conds.append("mf.dynamic_range=?")
+            params.append(hdr)
+    for col, val in (("video_codec", codec), ("resolution", res), ("audio_best", audio)):
+        if val:
+            conds.append(f"mf.{col}=?")
+            params.append(val)
+    for col, val in (("audio_langs", alang), ("sub_all_langs", slang)):
+        if val:
+            if val.startswith("!"):
+                conds.append(f"instr(mf.{col}, ?)=0")
+                params.append(f",{val[1:]},")
+            else:
+                conds.append(f"instr(mf.{col}, ?)>0")
+                params.append(f",{val},")
+    return conds, params
+
+
+SORTS = {"title": "title COLLATE NOCASE", "year": "year", "added": "added_at", "size": "size",
+         "rating": "rating", "audience": "audience_rating"}
+
+
 @router.get("/items")
 async def list_items(kind: str = "movie", q: str = "", filter: str = "", sort: str = "title",
-                     desc: bool = False, offset: int = Query(0, ge=0), limit: int = Query(60, ge=1, le=500)):
+                     desc: bool = False, offset: int = Query(0, ge=0), limit: int = Query(60, ge=1, le=500),
+                     hdr: str = "", codec: str = "", res: str = "", audio: str = "", alang: str = "", slang: str = ""):
     if kind not in ("movie", "show"):
         raise HTTPException(422, "kind must be movie or show")
     langs = await db.get_setting("subtitle_languages") or []
     missing = _missing_condition(langs)
+    conds, cparams = _track_conditions(hdr, codec, res, audio, alang, slang)
+    ratings = """CAST(json_extract(i.meta,'$.rating') AS REAL) AS rating,
+                 CAST(json_extract(i.meta,'$.audience_rating') AS REAL) AS audience_rating,
+                 json_extract(i.meta,'$.rating_source') AS rating_source,
+                 json_extract(i.meta,'$.audience_rating_source') AS audience_rating_source,"""
     if kind == "movie":
+        track_where = (" AND EXISTS (SELECT 1 FROM media_file mf WHERE mf.item_id=i.id AND " + " AND ".join(conds) + ")") if conds else ""
         base = f"""
             SELECT i.id, i.kind, i.title, i.year, i.plex_thumb, i.plex_matched, i.arr_id, i.arr_monitored,
                    i.arr_quality, i.added_at, mf.video, mf.sub_langs, mf.probe_status, mf.size AS size,
-                   mf.container, (SELECT count(*) FROM media_file x WHERE x.item_id=i.id) AS file_count,
+                   mf.container, mf.dynamic_range, mf.video_codec, mf.resolution, mf.audio_best,
+                   mf.audio_langs, mf.sub_all_langs, {ratings}
+                   (SELECT count(*) FROM media_file x WHERE x.item_id=i.id) AS file_count,
                    CASE WHEN coalesce(i.summary,'')='' OR i.year IS NULL OR json_extract(i.meta,'$.genres') IS NULL
                         OR i.plex_thumb IS NULL THEN 1 ELSE 0 END AS missing_meta,
                    CASE WHEN mf.id IS NULL THEN 0 ELSE {missing} END AS missing_subs,
                    CASE WHEN mf.probe_status IS NULL OR mf.probe_status<>'ok' THEN 1 ELSE 0 END AS not_scanned,
-                   CASE WHEN json_extract(mf.video,'$.hdr') IS NOT NULL THEN 1 ELSE 0 END AS hdr,
-                   CASE WHEN json_extract(mf.video,'$.codec')='av1' THEN 1 ELSE 0 END AS av1
+                   CASE WHEN mf.dynamic_range IS NOT NULL AND mf.dynamic_range<>'SDR' THEN 1 ELSE 0 END AS hdr,
+                   CASE WHEN mf.video_codec='AV1' THEN 1 ELSE 0 END AS av1
             FROM item i
             LEFT JOIN media_file mf ON mf.id=(SELECT min(id) FROM media_file WHERE item_id=i.id)
-            WHERE i.kind='movie'"""
+            WHERE i.kind='movie'{track_where}"""
     else:
+        track_where = (" AND EXISTS (SELECT 1 FROM item e JOIN media_file mf ON mf.item_id=e.id WHERE e.parent_id=i.id AND "
+                       + " AND ".join(conds) + ")") if conds else ""
         base = f"""
             SELECT i.id, i.kind, i.title, i.year, i.plex_thumb, i.plex_matched, i.arr_id, i.arr_monitored,
-                   i.added_at, NULL AS video, NULL AS sub_langs, NULL AS probe_status,
+                   i.added_at, NULL AS video, NULL AS sub_langs, NULL AS probe_status, {ratings}
+                   (SELECT group_concat(DISTINCT mf.dynamic_range) FROM item e JOIN media_file mf ON mf.item_id=e.id
+                     WHERE e.parent_id=i.id AND mf.dynamic_range<>'SDR') AS dynamic_range,
+                   (SELECT mf.video_codec FROM item e JOIN media_file mf ON mf.item_id=e.id WHERE e.parent_id=i.id
+                     GROUP BY mf.video_codec ORDER BY count(*) DESC LIMIT 1) AS video_codec,
+                   (SELECT mf.resolution FROM item e JOIN media_file mf ON mf.item_id=e.id WHERE e.parent_id=i.id
+                     GROUP BY mf.resolution ORDER BY count(*) DESC LIMIT 1) AS resolution,
                    CASE WHEN coalesce(i.summary,'')='' OR i.year IS NULL OR json_extract(i.meta,'$.genres') IS NULL
                         OR i.plex_thumb IS NULL THEN 1 ELSE 0 END AS missing_meta,
                    (SELECT coalesce(sum(mf.size),0) FROM item e JOIN media_file mf ON mf.item_id=e.id
@@ -266,11 +313,11 @@ async def list_items(kind: str = "movie", q: str = "", filter: str = "", sort: s
                    (SELECT count(*) FROM item e JOIN media_file mf ON mf.item_id=e.id
                      WHERE e.parent_id=i.id AND (mf.probe_status IS NULL OR mf.probe_status<>'ok')) AS not_scanned,
                    (SELECT count(*) FROM item e JOIN media_file mf ON mf.item_id=e.id
-                     WHERE e.parent_id=i.id AND json_extract(mf.video,'$.hdr') IS NOT NULL) AS hdr,
+                     WHERE e.parent_id=i.id AND mf.dynamic_range IS NOT NULL AND mf.dynamic_range<>'SDR') AS hdr,
                    (SELECT count(*) FROM item e JOIN media_file mf ON mf.item_id=e.id
-                     WHERE e.parent_id=i.id AND json_extract(mf.video,'$.codec')='av1') AS av1
-            FROM item i WHERE i.kind='show'"""
-    where, params = [], []
+                     WHERE e.parent_id=i.id AND mf.video_codec='AV1') AS av1
+            FROM item i WHERE i.kind='show'{track_where}"""
+    where, params = [], list(cparams)
     if q:
         where.append("title LIKE ?")
         params.append(f"%{q}%")
@@ -278,17 +325,50 @@ async def list_items(kind: str = "movie", q: str = "", filter: str = "", sort: s
         if f not in FILTERS:
             raise HTTPException(422, f"Unknown filter {f}")
         where.append(FILTERS[f])
-    order = {"title": "title COLLATE NOCASE", "year": "year", "added": "added_at", "size": "size"}.get(sort)
+    order = SORTS.get(sort)
     if not order:
         raise HTTPException(422, "Unknown sort")
     sql = f"SELECT * FROM ({base}) WHERE {' AND '.join(where) or '1'}"
     total = (await db.fetchone(f"SELECT count(*) AS n FROM ({sql})", tuple(params)))["n"]
-    rows = await db.fetchall(f"{sql} ORDER BY {order} {'DESC' if desc else 'ASC'}, id LIMIT ? OFFSET ?",
+    nulls = " NULLS LAST" if sort in ("rating", "audience", "year") else ""
+    rows = await db.fetchall(f"{sql} ORDER BY {order} {'DESC' if desc else 'ASC'}{nulls}, id LIMIT ? OFFSET ?",
                              (*params, limit, offset))
     for r in rows:
         _decode(r, "video")
         r["sub_langs"] = [l for l in (r.get("sub_langs") or "").split(",") if l]
     return {"total": total, "items": rows, "languages": langs}
+
+
+@router.get("/facets")
+async def facets(kind: str = "movie"):
+    """Values that exist in the library, with counts, for the filter menus."""
+    from collections import Counter
+    from . import standards
+    join = ("JOIN item i ON i.id=mf.item_id AND i.kind='movie'" if kind == "movie"
+            else "JOIN item i ON i.id=mf.item_id AND i.kind='episode'")
+    rows = await db.fetchall(f"SELECT mf.dynamic_range, mf.video_codec, mf.resolution, mf.audio_best, mf.audio_langs, "
+                             f"mf.sub_all_langs FROM media_file mf {join} WHERE mf.probe_status='ok'")
+    c = {k: Counter() for k in ("hdr", "codec", "res", "audio", "alang", "slang")}
+    for r in rows:
+        c["hdr"][r["dynamic_range"]] += 1
+        c["codec"][r["video_codec"]] += 1
+        c["res"][r["resolution"]] += 1
+        c["audio"][r["audio_best"]] += 1
+        for l in (r["audio_langs"] or "").split(","):
+            if l:
+                c["alang"][l] += 1
+        for l in (r["sub_all_langs"] or "").split(","):
+            if l:
+                c["slang"][l] += 1
+    order = {"hdr": standards.HDR_ORDER, "audio": standards.AUDIO_RANK, "res": ["2160p", "1080p", "720p", "576p", "480p"]}
+
+    def listing(key):
+        items = [(v, n) for v, n in c[key].items() if v]
+        pref = order.get(key)
+        items.sort(key=lambda x: (pref.index(x[0]) if pref and x[0] in pref else 999, -x[1]))
+        named = key in ("alang", "slang")
+        return [{"value": v, "label": standards.language_name(v) if named else v, "count": n} for v, n in items]
+    return {k: listing(k) for k in c}
 
 
 @router.get("/stats")
@@ -310,10 +390,18 @@ async def stats():
 
 
 async def _file_rows(item_id):
+    from . import fixes, standards
     rows = await db.fetchall("SELECT * FROM media_file WHERE item_id=? ORDER BY id", (item_id,))
     for r in rows:
         _decode(r, "video", "audio", "subtitles", "sidecars")
         r["sub_langs"] = [l for l in (r.get("sub_langs") or "").split(",") if l]
+        if r.get("probe_status") == "ok":
+            # Older rows may lack standard names; add them on the fly.
+            standards.normalise(r["video"], r["audio"], r["subtitles"], r["sidecars"])
+            r["issues"] = standards.issues(r["video"], r["audio"], r["subtitles"], r["sidecars"], r.get("container"))
+            r["color_fix"] = fixes.classify_color(r)
+        else:
+            r["issues"] = []
     return rows
 
 
@@ -704,3 +792,10 @@ async def calendar(start: str, end: str):
     if (e - s).days > 62:
         raise HTTPException(422, "range too long")
     return await automations.calendar(s, e)
+
+
+
+@router.post("/plexmedia/refresh")
+async def plexmedia_refresh():
+    from . import plexmedia
+    return {"job_id": await jobs.start("plexmedia", "Read media info from Plex", plexmedia.refresh_all)}

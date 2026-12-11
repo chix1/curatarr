@@ -13,7 +13,7 @@ import os
 import time
 from pathlib import Path
 
-from . import db, events, jobs, languages
+from . import db, events, jobs, languages, standards
 from .paths import map_path
 
 SIDECAR_EXT = {".srt", ".ass", ".ssa", ".sub", ".idx", ".sup", ".vtt"}
@@ -30,17 +30,11 @@ async def ffprobe(path: str) -> dict:
     return json.loads(out)
 
 
-def _hdr(stream: dict) -> str | None:
+def _dovi(stream: dict):
     for sd in stream.get("side_data_list", []) or []:
         if "DOVI" in sd.get("side_data_type", "") or "Dolby Vision" in sd.get("side_data_type", ""):
-            profile = sd.get("dv_profile")
-            return f"Dolby Vision{f' P{profile}' if profile is not None else ''}"
-    transfer = stream.get("color_transfer")
-    if transfer == "smpte2084":
-        return "HDR10"
-    if transfer == "arib-std-b67":
-        return "HLG"
-    return None
+            return sd.get("dv_profile"), sd.get("dv_bl_signal_compatibility_id")
+    return None, None
 
 
 def _known(v):
@@ -79,7 +73,9 @@ def parse_probe(data: dict) -> dict:
             video = {
                 "codec": s.get("codec_name"), "profile": s.get("profile"),
                 "width": s.get("width"), "height": s.get("height"),
-                "pix_fmt": s.get("pix_fmt"), "hdr": _hdr(s), "bits": _bits(s.get("pix_fmt"), s.get("bits_per_raw_sample")),
+                "pix_fmt": s.get("pix_fmt"), "bits": _bits(s.get("pix_fmt"), s.get("bits_per_raw_sample")),
+                "dv_profile": _dovi(s)[0], "dv_compat": _dovi(s)[1], "title": tags.get("title"),
+                "encoder": standards.encoder_from(tags.get("encoder"), tags.get("title")),
                 "color_primaries": _known(s.get("color_primaries")), "color_transfer": _known(s.get("color_transfer")),
                 "color_space": _known(s.get("color_space")), "color_range": _known(s.get("color_range")),
                 "bitrate": _bitrate(s.get("bit_rate") or tags.get("bps")),
@@ -160,8 +156,10 @@ async def probe_file(row: dict, mappings, *, force=False, job_id=None) -> str:
         old = json.loads(row.get("sidecars") or "[]")
         if old != sidecars:
             subs = json.loads(row.get("subtitles") or "[]")
-            await db.execute_nocommit("UPDATE media_file SET sidecars=?, sub_langs=?, nlink=? WHERE id=?",
-                             (json.dumps(sidecars), _langs_col(subs, sidecars), st.st_nlink, row["id"]))
+            standards.normalise(None, None, subs, sidecars)
+            d = standards.derived_columns(None, None, subs, sidecars)
+            await db.execute_nocommit("UPDATE media_file SET sidecars=?, sub_langs=?, sub_all_langs=?, nlink=? WHERE id=?",
+                             (json.dumps(sidecars), _langs_col(subs, sidecars), d["sub_all_langs"], st.st_nlink, row["id"]))
             return "probed"
         if row.get("nlink") != st.st_nlink:
             await db.execute_nocommit("UPDATE media_file SET nlink=? WHERE id=?", (st.st_nlink, row["id"]))
@@ -174,14 +172,24 @@ async def probe_file(row: dict, mappings, *, force=False, job_id=None) -> str:
         await events.log("ffprobe", f"Could not read {Path(local).name}: {exc}", level="error",
                          item_id=row["item_id"], job_id=job_id)
         return "error"
-    await db.execute_nocommit(
-        "UPDATE media_file SET local_path=?, size=?, mtime=?, container=?, duration=?, video=?, audio=?, "
-        "subtitles=?, sidecars=?, sub_langs=?, nlink=?, probe_status='ok', probe_error=NULL, probed_at=datetime('now') "
-        "WHERE id=?",
-        (local, st.st_size, st.st_mtime, info["container"], info["duration"], json.dumps(info["video"]),
-         json.dumps(info["audio"]), json.dumps(info["subtitles"]), json.dumps(sidecars),
-         _langs_col(info["subtitles"], sidecars), st.st_nlink, row["id"]))
+    await store(row["id"], local=local, size=st.st_size, mtime=st.st_mtime, container=info["container"],
+                duration=info["duration"], video=info["video"], audio=info["audio"], subtitles=info["subtitles"],
+                sidecars=sidecars, nlink=st.st_nlink, source="ffprobe")
     return "probed"
+
+
+async def store(file_id, *, local, size, mtime, container, duration, video, audio, subtitles, sidecars, nlink, source):
+    """Write track info and the derived columns used for filtering. Caller commits."""
+    standards.normalise(video, audio, subtitles, sidecars)
+    d = standards.derived_columns(video, audio, subtitles, sidecars)
+    await db.execute_nocommit(
+        "UPDATE media_file SET local_path=coalesce(?, local_path), size=coalesce(?, size), mtime=coalesce(?, mtime), "
+        "container=?, duration=?, video=?, audio=?, subtitles=?, sidecars=?, sub_langs=?, nlink=coalesce(?, nlink), "
+        "source=?, video_codec=?, resolution=?, dynamic_range=?, audio_best=?, audio_langs=?, sub_all_langs=?, "
+        "probe_status='ok', probe_error=NULL, probed_at=datetime('now') WHERE id=?",
+        (local, size, mtime, container, duration, json.dumps(video), json.dumps(audio), json.dumps(subtitles),
+         json.dumps(sidecars), _langs_col(subtitles, sidecars), nlink, source, d["video_codec"], d["resolution"],
+         d["dynamic_range"], d["audio_best"], d["audio_langs"], d["sub_all_langs"], file_id))
 
 
 def _langs_col(subtitles, sidecars):
@@ -216,9 +224,23 @@ async def scan(job: jobs.Job, *, item_ids=None, mode="pending", retry_missing=Fa
         where.append("(" + " OR ".join(states) + ")")
     rows = await db.fetchall(f"SELECT * FROM media_file WHERE {' AND '.join(where) or '1'}", tuple(params))
     force = mode == "force"
+    if not rows:
+        await job.set_total(0)
+        return "Nothing new to read"
+    from_plex = 0
+    if mode == "pending":
+        # Plex has usually analysed the file already: take its track info and leave the disks alone.
+        from . import plexmedia
+        await job.message("Reading media info from Plex")
+        filled = await plexmedia.fill(rows)
+        from_plex = len(filled)
+        rows = [r for r in rows if r["id"] not in filled]
+        if from_plex:
+            await job.log("plex", f"Media info for {from_plex} files read from Plex (no disk access)", level="success")
     await job.set_total(len(rows))
     if not rows:
-        return "Nothing new to read"
+        events.library_changed()
+        return f"{from_plex} files read from Plex"
     counts = {"probed": 0, "unchanged": 0, "missing": 0, "error": 0}
     last_flush = time.monotonic()
     queue: asyncio.Queue = asyncio.Queue()

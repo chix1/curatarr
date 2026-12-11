@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS automation (
 
 
 def _job_types():
-    from . import fixes, library, muxarr, scanner
+    from . import fixes, library, muxarr, plexmedia, scanner
     return {
         "sync": {"label": "Library sync", "touches_disks": False,
                  "description": "Read Plex, Radarr and Sonarr through their APIs. Only new or changed files are read.",
@@ -34,6 +34,9 @@ def _job_types():
         "link_arr": {"label": "Link Radarr/Sonarr", "touches_disks": False,
                      "description": "Refresh Radarr/Sonarr data used for links and Unmatched.",
                      "run": library.link_job},
+        "plexmedia": {"label": "Refresh media info from Plex", "touches_disks": False,
+                      "description": "Read codec, HDR, audio and subtitle info for every file from Plex. No disk access.",
+                      "run": plexmedia.refresh_all},
         "hardlinks": {"label": "Check hard links", "touches_disks": True,
                       "description": "Check files that were shared with the torrent client; only those files are read.",
                       "run": scanner.recheck_hardlinks},

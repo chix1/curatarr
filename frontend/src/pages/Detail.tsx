@@ -4,13 +4,14 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { ChevronLeft, ExternalLink, Layers, RefreshCcw, Wand2 } from 'lucide-react'
 import clsx from 'clsx'
 import {
-  api, channels, formatBytes, imageUrl, resolution,
+  api, formatBytes, imageUrl, resolution,
   type Activity, type Episode, type Item, type MediaFile,
 } from '../lib/api'
 import { Badge, LangChips } from '../components/Badges'
 import ActivityList from '../components/ActivityList'
 import MetadataEditor from '../components/MetadataEditor'
 import FixMatch from '../components/FixMatch'
+import MediaInfo from '../components/MediaInfo'
 
 type Tab = 'overview' | 'files' | 'episodes' | 'activity'
 
@@ -32,7 +33,7 @@ export default function Detail() {
   const file = item.files[0]
   const tabs: [Tab, string][] = isShow
     ? [['episodes', `Episodes (${item.episodes?.length ?? 0})`], ['overview', 'Overview'], ['activity', 'Activity']]
-    : [['overview', 'Overview'], ['files', `Files & tracks${item.files.length > 1 ? ` (${item.files.length})` : ''}`], ['activity', 'Activity']]
+    : [['overview', 'Overview'], ['files', `Media info${item.files.length > 1 ? ` (${item.files.length} files)` : ''}`], ['activity', 'Activity']]
   const backTo = item.parent ? `/item/${item.parent.id}` : isShow ? '/series' : '/movies'
   const hasArt = !!(item.plex_art || item.parent)
 
@@ -96,7 +97,7 @@ export default function Detail() {
       {fixing && <FixMatch itemId={item.id} title={item.title} onClose={() => setFixing(false)} />}
       <div className="px-8 py-6">
         {current === 'overview' && <Overview item={item} />}
-        {current === 'files' && item.files.map((f) => <FilePanel key={f.id} file={f} languages={item.languages} />)}
+        {current === 'files' && item.files.map((f) => <MediaInfo key={f.id} file={f} languages={item.languages} itemId={item.id} />)}
         {current === 'episodes' && <Episodes episodes={item.episodes ?? []} languages={item.languages} />}
         {current === 'activity' && <ItemActivity id={item.id} />}
       </div>
@@ -122,9 +123,10 @@ function StatusChips({ item, file }: { item: Item; file?: MediaFile }) {
         ? <Badge tone={item.arr_monitored ? 'neutral' : 'info'}>{item.kind === 'movie' ? 'Radarr' : 'Sonarr'} · {item.arr_monitored ? 'monitored' : 'unmonitored'}</Badge>
         : <Badge tone="warn">Not in {item.kind === 'movie' ? 'Radarr' : 'Sonarr'}</Badge>)}
       {item.arr_quality && <Badge>{item.arr_quality}</Badge>}
-      {v && <Badge>{resolution(v)}</Badge>}
-      {v?.codec && <Badge tone={v.codec === 'av1' ? 'accent' : 'neutral'}>{v.codec}</Badge>}
-      {v?.hdr && <Badge tone="warn">{v.hdr}</Badge>}
+      {v && <Badge>{(v as any).resolution ?? resolution(v)}</Badge>}
+      {v?.codec && <Badge tone={v.codec === 'av1' ? 'accent' : 'neutral'}>{(v as any).codec_name ?? v.codec}</Badge>}
+      {(v as any)?.dynamic_range && (v as any).dynamic_range !== 'SDR' && <Badge tone="warn">{(v as any).dynamic_range}</Badge>}
+      {(file?.audio as any)?.[0] && <Badge>{[...(file!.audio as any[])].sort((a, b) => (a.default ? -1 : 0) - (b.default ? -1 : 0))[0].format}</Badge>}
       {file && file.probe_status === 'ok' && <span className="ml-1 flex items-center gap-1.5 text-xs text-zinc-500">Subtitles <LangChips wanted={item.languages} have={file.sub_langs} /></span>}
       {file && file.probe_status === 'missing' && <Badge tone="bad" title={file.probe_error}>File not reachable</Badge>}
       {file && file.probe_status === 'error' && <Badge tone="bad" title={file.probe_error}>Scan failed</Badge>}
@@ -192,54 +194,6 @@ function Table({ head, rows }: { head: string[]; rows: ReactNode[][] }) {
   )
 }
 
-const yes = (b?: boolean) => b ? <span className="text-emerald-400">✓</span> : null
-
-function FilePanel({ file, languages }: { file: MediaFile; languages: string[] }) {
-  const v = file.video
-  return (
-    <section className="mb-10 space-y-6">
-      <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
-        <div className="break-all font-mono text-sm text-zinc-200">{file.plex_path}</div>
-        {file.local_path && file.local_path !== file.plex_path && <div className="mt-1 break-all font-mono text-xs text-zinc-500">in container: {file.local_path}</div>}
-        <div className="mt-3 flex flex-wrap gap-x-6 gap-y-1 text-sm text-zinc-400">
-          <span>{formatBytes(file.size)}</span>
-          {file.container && <span>{file.container}</span>}
-          {file.duration && <span>{Math.round(file.duration / 60)} min</span>}
-          {v && <span>{v.codec} {v.profile ?? ''} · {v.width}×{v.height}{v.hdr ? ` · ${v.hdr}` : ''}{v.bitrate ? ` · ${(v.bitrate / 1e6).toFixed(1)} Mb/s` : ''}</span>}
-          {file.probed_at && <span className="text-zinc-500">scanned {file.probed_at}</span>}
-        </div>
-        {file.probe_status !== 'ok' && file.probe_error && <p className="mt-2 text-sm text-red-300">{file.probe_error}</p>}
-      </div>
-
-      <div>
-        <h3 className="mb-2 text-sm font-semibold text-zinc-300">Audio</h3>
-        <Table head={['#', 'Language', 'Codec', 'Channels', 'Title', 'Default']} rows={(file.audio ?? []).map((a) => [
-          a.index, a.language ?? <span className="text-zinc-500">{a.raw_language ?? 'unknown'}</span>,
-          [a.codec, a.profile].filter(Boolean).join(' '), channels(a.channels), a.title, yes(a.default),
-        ])} />
-      </div>
-
-      <div>
-        <div className="mb-2 flex items-center gap-3">
-          <h3 className="text-sm font-semibold text-zinc-300">Subtitles</h3>
-          <LangChips wanted={languages} have={file.sub_langs} />
-        </div>
-        <Table head={['Source', 'Language', 'Format', 'Title / file', 'Forced', 'SDH', 'Default']} rows={[
-          ...(file.subtitles ?? []).map((s) => [
-            <Badge>embedded #{s.index}</Badge>, s.language ?? <span className="text-zinc-500">{s.raw_language ?? 'unknown'}</span>,
-            s.codec, s.title, yes(s.forced), yes(s.sdh), yes(s.default),
-          ]),
-          ...(file.sidecars ?? []).map((s) => [
-            <Badge tone="info">external</Badge>, s.language ?? <span className="text-zinc-500">unknown</span>,
-            s.format, <span className="font-mono text-xs">{s.file}</span>, yes(s.forced), yes(s.sdh), null,
-          ]),
-        ]} />
-        {!(file.subtitles?.length || file.sidecars?.length) && <p className="mt-2 text-sm text-zinc-500">No subtitles found.</p>}
-      </div>
-    </section>
-  )
-}
-
 function Episodes({ episodes, languages }: { episodes: Episode[]; languages: string[] }) {
   const seasons = [...new Set(episodes.map((e) => e.season))]
   return (
@@ -250,9 +204,9 @@ function Episodes({ episodes, languages }: { episodes: Episode[]; languages: str
           <Table head={['Ep', 'Title', 'Video', 'Audio', 'Subtitles', 'Size']} rows={episodes.filter((e) => e.season === s).map((e) => [
             <span className="tabular-nums text-zinc-500">{e.episode}</span>,
             <Link to={`/item/${e.id}`} className="hover:text-amber-400">{e.title}</Link>,
-            e.probe_status === 'ok' ? <span className="flex gap-1">{resolution(e.video) && <Badge>{resolution(e.video)}</Badge>}<Badge tone={e.video?.codec === 'av1' ? 'accent' : 'neutral'}>{e.video?.codec}</Badge>{e.video?.hdr && <Badge tone="warn">{e.video.hdr}</Badge>}</span>
+            e.probe_status === 'ok' ? <span className="flex gap-1">{e.video?.resolution && <Badge>{e.video.resolution}</Badge>}<Badge tone={e.video?.codec_name === 'AV1' ? 'accent' : 'neutral'}>{e.video?.codec_name ?? e.video?.codec}</Badge>{e.video?.dynamic_range && e.video.dynamic_range !== 'SDR' && <Badge tone="warn">{e.video.dynamic_range}</Badge>}</span>
               : <Badge tone="bad">{e.probe_status === 'missing' ? 'No access' : e.probe_status ?? 'Not scanned'}</Badge>,
-            (e.audio ?? []).map((a) => a.language ?? '?').join(', '),
+            (e.audio ?? []).map((a: any) => `${a.language ?? '?'}${a.format ? ` ${a.format}` : ''}`).join(', '),
             e.probe_status === 'ok' ? <LangChips wanted={languages} have={e.sub_langs} /> : null,
             <span className="tabular-nums">{formatBytes(e.size)}</span>,
           ])} />

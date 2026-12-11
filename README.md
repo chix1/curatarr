@@ -38,9 +38,12 @@ Curatarr's settings.
 
 - **Plex is the library.** Movies, series and episodes are imported from Plex with their TMDB, IMDb and
   TVDB ids. Radarr movies are linked by TMDB id, Sonarr series by TVDB id.
-- **Disks stay asleep.** ffprobe reads video, audio and subtitle tracks plus external subtitle files
-  once. After that a file is only read when Plex, Radarr or Sonarr report it as new or changed; the
-  periodic sync talks to their APIs only. *Verify all files* checks everything on request.
+- **Disks stay asleep.** Track info (codec, bit depth, colour, Dolby Vision, audio and subtitle tracks,
+  external subtitles) is read from Plex, which has already analysed every file: 50 titles per request, no
+  disk access. ffprobe reads a file only when Plex hasn't analysed it, to verify a change, or on request.
+- **One naming standard.** Names follow Radarr/Sonarr media info and the TRaSH Guides: dynamic range
+  DV / DV HDR10 / DV HLG / DV SDR / HDR10 / HDR10+ / HLG / PQ / SDR; audio TrueHD Atmos, DTS-X, DTS-HD MA,
+  DD+ Atmos, DD+, DD, AAC, FLAC …; video codec (AVC, HEVC, AV1) kept apart from the encoder (x264, x265).
 - **Live everywhere.** Plex's notification socket, Radarr/Sonarr webhooks and Curatarr's own jobs push
   changes to the browser over Server-Sent Events. There are no refresh buttons.
 - **Nothing is a black box.** Every request to another program is logged with method, path, status and
@@ -62,6 +65,10 @@ Curatarr's settings.
   reads back (undo otherwise), then let Plex analyze the file. Hard-linked files are skipped until
   qbit_manage has removed the torrent (webhook) or the daily hard-link check sees it.
 - [x] **Muxarr**: run it on one title from Curatarr and follow it to the end; schedule "process everything"
+- [x] **Media info** per file in sections (general, video, HDR & colour, audio, subtitles) with a list of
+  what to clean up; library filters for dynamic range, resolution, codec, audio format, audio and subtitle
+  languages; critic and audience ratings with sorting
+- [ ] **Radarr/Sonarr custom format scores** and **replace a file through interactive search**
 - [ ] **3. Subtitles via Bazarr**: search and pick manually, download missing, sync, Bazarr mods for
   clean-up, a manual editor, and a sync check with the video
 - [ ] **4. Replace files**: Radarr/Sonarr interactive search inside Curatarr

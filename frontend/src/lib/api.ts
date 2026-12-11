@@ -1,4 +1,4 @@
-export type Video = { codec?: string; profile?: string; width?: number; height?: number; hdr?: string | null; bitrate?: number; fps?: string }
+export type Video = { codec?: string; codec_name?: string; profile?: string; width?: number; height?: number; hdr?: string | null; dynamic_range?: string; resolution?: string; bits?: number; bitrate?: number; fps?: string }
 export type Audio = { index: number; codec?: string; profile?: string; channels?: number; layout?: string; language?: string | null; raw_language?: string; title?: string; default?: boolean; bitrate?: number }
 export type Subtitle = { index: number; codec?: string; language?: string | null; raw_language?: string; title?: string; default?: boolean; forced?: boolean; sdh?: boolean }
 export type Sidecar = { file: string; format: string; language?: string | null; forced?: boolean; sdh?: boolean; size?: number }
@@ -14,6 +14,8 @@ export type ListItem = {
   arr_id?: number | null; arr_monitored?: number | null; arr_quality?: string | null; video?: Video | null
   sub_langs: string[]; probe_status?: string | null; size?: number; missing_subs: number; not_scanned: number
   hdr: number; av1: number; episode_count?: number; file_count?: number
+  dynamic_range?: string | null; video_codec?: string | null; resolution?: string | null; audio_best?: string | null
+  rating?: number | null; audience_rating?: number | null; rating_source?: string | null; audience_rating_source?: string | null
 }
 
 export type Episode = {

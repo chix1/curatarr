@@ -70,6 +70,9 @@ CREATE TABLE IF NOT EXISTS media_file (
     plex_size   INTEGER,                 -- size as Plex reports it; a change means "read me again"
     nlink       INTEGER,                 -- hard link count; >1 means a torrent client still shares the file
     fix_note    TEXT,                    -- outcome of an earlier fix attempt that must not be retried
+    source      TEXT,                    -- plex | ffprobe: where the track info came from
+    video_codec TEXT, resolution TEXT, dynamic_range TEXT, audio_best TEXT,
+    audio_langs TEXT NOT NULL DEFAULT ',', sub_all_langs TEXT NOT NULL DEFAULT ',',
     mtime       REAL,
     container   TEXT,
     duration    REAL,
@@ -192,6 +195,11 @@ async def _migrate(conn):
         await conn.execute("ALTER TABLE job ADD COLUMN automation_id INTEGER")
     if "fix_note" not in cols:
         await conn.execute("ALTER TABLE media_file ADD COLUMN fix_note TEXT")
+    for col, decl in (("source", "TEXT"), ("video_codec", "TEXT"), ("resolution", "TEXT"), ("dynamic_range", "TEXT"),
+                      ("audio_best", "TEXT"), ("audio_langs", "TEXT NOT NULL DEFAULT ','"),
+                      ("sub_all_langs", "TEXT NOT NULL DEFAULT ','")):
+        if col not in cols:
+            await conn.execute(f"ALTER TABLE media_file ADD COLUMN {col} {decl}")
 
 
 async def close():

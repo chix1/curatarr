@@ -198,12 +198,16 @@ function LibrarySettings() {
 
 function Actions() {
   const sync = useMutation({ mutationFn: () => api('/sync', { method: 'POST' }) })
+  const plexInfo = useMutation({ mutationFn: () => api('/plexmedia/refresh', { method: 'POST' }) })
   const scan = useMutation({ mutationFn: () => api('/scan?mode=verify', { method: 'POST' }) })
   return (
     <Section title="Library actions" hint="New and changed files are read when Plex, Radarr or Sonarr report them, so disks are only woken when needed.">
       <div className="flex flex-wrap gap-3">
         <button onClick={() => sync.mutate()} className={clsx(btn, 'border border-zinc-700 bg-zinc-900 hover:border-zinc-500')}>
           <RefreshCcw size={15} />Sync library now
+        </button>
+        <button onClick={() => plexInfo.mutate()} className={clsx(btn, 'border border-zinc-700 bg-zinc-900 hover:border-zinc-500')}>
+          <RefreshCcw size={15} />Refresh media info from Plex
         </button>
         <button onClick={() => confirm('Check every file and folder on disk? This wakes all disks and can take a while.') && scan.mutate()}
           className={clsx(btn, 'border border-zinc-700 bg-zinc-900 hover:border-zinc-500')}>

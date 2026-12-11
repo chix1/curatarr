@@ -58,13 +58,53 @@ def movie_row(m):
     return row
 
 
+STREAMS = {
+    "101": [  # HDR10 HEVC, TrueHD Atmos + Swedish AC3, embedded English and external Swedish subs
+        {"streamType": 1, "codec": "hevc", "profile": "main 10", "bitDepth": 10, "width": 3840, "height": 2160,
+         "colorPrimaries": "bt2020", "colorTrc": "smpte2084", "colorSpace": "bt2020nc", "colorRange": "tv",
+         "bitrate": 52000, "frameRate": "23.976", "displayTitle": "4K HDR10 (HEVC Main 10)", "title": "Arrival.2016.2160p.UHD.BluRay.x265-GRP"},
+        {"streamType": 2, "index": 1, "codec": "truehd", "channels": 8, "audioChannelLayout": "7.1", "languageCode": "eng",
+         "default": True, "displayTitle": "English (TRUEHD 7.1)", "extendedDisplayTitle": "English (Dolby TrueHD Atmos 7.1)"},
+        {"streamType": 2, "index": 2, "codec": "ac3", "channels": 6, "audioChannelLayout": "5.1(side)", "languageCode": "swe",
+         "title": "Swedish"},
+        {"streamType": 3, "index": 3, "codec": "srt", "languageCode": "eng", "title": "English"},
+        {"streamType": 3, "codec": "srt", "languageCode": "swe", "key": "/library/streams/9001", "title": "Arrival (2016).sv.srt"},
+    ],
+    "102": [  # Dolby Vision profile 8.1 in AV1? keep it realistic: HEVC DV P8
+        {"streamType": 1, "codec": "hevc", "bitDepth": 10, "width": 3840, "height": 1600, "colorTrc": "smpte2084",
+         "colorPrimaries": "bt2020", "DOVIPresent": True, "DOVIProfile": 8, "DOVIBLCompatID": 1,
+         "displayTitle": "4K DoVi/HDR10 (HEVC Main 10)"},
+        {"streamType": 2, "index": 1, "codec": "eac3", "channels": 6, "languageCode": "eng", "default": True,
+         "extendedDisplayTitle": "English (DDP 5.1 Atmos)"},
+        {"streamType": 2, "index": 2, "codec": "dca", "profile": "ma", "channels": 8, "languageCode": "und"},
+    ],
+    "103": [  # SDR without colour info
+        {"streamType": 1, "codec": "h264", "bitDepth": 8, "width": 1920, "height": 1080, "displayTitle": "1080p (H.264)"},
+        {"streamType": 2, "index": 1, "codec": "aac", "channels": 2, "languageCode": "eng", "default": True},
+        {"streamType": 3, "index": 2, "codec": "pgs", "languageCode": "swe", "forced": True},
+    ],
+}
+
+
 def _movie_row(m):
+    row = _movie_row_base(m)
+    part = row["Media"][0]["Part"][0]
+    if m["ratingKey"] in STREAMS:
+        part["Stream"] = STREAMS[m["ratingKey"]]
+        part["size"] = 4_000_000_000
+        row["Media"][0]["container"] = "mkv"
+        row["Media"][0]["duration"] = 6960000
+    return row
+
+
+def _movie_row_base(m):
     return {"ratingKey": m["ratingKey"], "type": "movie", "title": m["title"], "year": m["year"],
             "summary": f"Mock summary for {m['title']}.", "thumb": f"/library/metadata/{m['ratingKey']}/thumb/1",
             "art": f"/library/metadata/{m['ratingKey']}/art/1", "librarySectionID": 1,
             "guid": "local://104" if m.get("local") else f"plex://movie/{m['ratingKey']}", "Guid": guids(m),
             "Genre": [{"tag": "Science Fiction"}], "contentRating": "PG-13", "studio": "Mock Studio",
-            "rating": 8.1, "audienceRating": 8.4, "addedAt": 1700000000 + int(m["ratingKey"]),
+            "rating": 8.1, "audienceRating": 8.4, "ratingImage": "rottentomatoes://image.rating.ripe",
+            "audienceRatingImage": "rottentomatoes://image.rating.upright", "addedAt": 1700000000 + int(m["ratingKey"]),
             "Media": [{"Part": [{"file": f"{PLEX_ROOT}/{m['file']}"}]}]}
 
 
@@ -109,6 +149,11 @@ def section_all(key: str, request: Request):
 
 @plex.get("/library/metadata/{key}")
 def metadata(key: str):
+    if "," in key:
+        rows = []
+        for k in key.split(","):
+            rows += metadata(k)["MediaContainer"]["Metadata"]
+        return {"MediaContainer": {"Metadata": rows}}
     for m in MOVIES + FOREIGN:
         if m["ratingKey"] == key:
             return {"MediaContainer": {"Metadata": [movie_row(m)]}}

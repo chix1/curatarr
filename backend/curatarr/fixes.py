@@ -188,17 +188,10 @@ async def apply_color(job: jobs.Job, file_ids: list[int] | None = None):
 
 
 async def rescan_for_color(job: jobs.Job):
-    """Files scanned before colour info was recorded: read them again (headers only)."""
-    ids = [f["id"] for f in await _files() if (c := classify_color(f)) and c["status"] == "rescan"]
-    rows = [r for r in await db.fetchall("SELECT * FROM media_file") if r["id"] in set(ids)]
-    mappings = await db.get_setting("path_mappings")
-    await job.set_total(len(rows))
-    for r in rows:
-        await scanner.probe_file(r, mappings, force=True, job_id=job.id)
-        await job.advance(message=Path(r["plex_path"]).name)
-        if job.done % 50 == 0:
-            await db.commit()
-            events.library_changed()
-    await db.commit()
-    events.library_changed()
-    return f"Read colour info for {len(rows)} files"
+    """Files scanned before colour info was recorded: take it from Plex (no disk access)."""
+    from . import plexmedia
+    ids = {f["id"] for f in await _files() if (c := classify_color(f)) and c["status"] == "rescan"}
+    rows = [r for r in await db.fetchall("SELECT * FROM media_file") if r["id"] in ids]
+    await job.set_total(len({r["item_id"] for r in rows}))
+    filled = await plexmedia.fill(rows, job)
+    return f"Colour info read from Plex for {len(filled)} of {len(rows)} files"
