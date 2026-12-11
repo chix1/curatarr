@@ -7,9 +7,11 @@ import { FlaskConical, Play, Shuffle, Square } from 'lucide-react'
 import { api, type Item, type ListItem } from '../lib/api'
 
 type Cue = { s: number; e: number; t: string }
-type Decision = { general?: string; video?: { codec?: string; decision?: string; width?: number; height?: number } | null
+type Decision = { general?: string; video?: { codec?: string; decision?: string; width?: number; height?: number; dovi?: boolean; bit_depth?: number } | null
   audio?: { codec?: string; decision?: string; channels?: number } | null; container?: string }
-type Started = { session: string; url: string; decision: Decision; decision_ms: number; duration?: number; title: string }
+type Started = { session: string; url: string; decision: Decision; decision_ms: number; duration?: number; title: string
+  file?: { codec?: string; dynamic_range?: string } }
+type Mode = 'direct' | '1080p' | '720p'
 type Source = { id: string; file: string; language?: string; forced?: boolean; sdh?: boolean }
 type Seek = { from: number; to: number; ms: number; buffered: boolean }
 
@@ -100,7 +102,10 @@ function PlayerTest({ itemId }: { itemId: number }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const hlsRef = useRef<Hls | null>(null)
   const sessionRef = useRef<string | null>(null)
-  const [mode, setMode] = useState<'direct' | '1080p' | '720p'>('direct')
+  const [mode, setMode] = useState<Mode>('direct')
+  const [note, setNote] = useState<string | null>(null)
+  const [playing, setPlaying] = useState<Mode | null>(null)
+  const fellBack = useRef(false)
   const hevcSupported = useMemo(() => typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported(HEVC_MIME), [])
   const [hevc, setHevc] = useState(false)
   const [started, setStarted] = useState<Started | null>(null)
@@ -190,26 +195,59 @@ function PlayerTest({ itemId }: { itemId: number }) {
 
   useEffect(() => { if (videoRef.current) draw(videoRef.current.currentTime) }, [offset, source, cuesQ.data, draw])
 
-  const start = async () => {
-    stop(); setError(null); setSeeks([]); setStarted(null); setStreamDuration(null)
+  /** What in Plex's plan this browser cannot play, if anything. */
+  const blocker = (d: Decision, allowHevc: boolean): string | null => {
+    const v = d.video
+    if (v && v.decision === 'copy') {
+      const c = (v.codec ?? '').toLowerCase()
+      if (c === 'hevc' || c === 'h265') {
+        if (!allowHevc) return 'HEVC'
+        if (v.dovi) return 'Dolby Vision'
+      } else if (c && c !== 'h264') return c.toUpperCase()
+    }
+    const a = d.audio
+    if (a && a.decision === 'copy' && a.codec && !['aac', 'mp3'].includes(a.codec.toLowerCase())) return a.codec.toUpperCase()
+    return null
+  }
+
+  const start = async (useMode: Mode = mode, at = 0, reason: string | null = null) => {
+    stop(); setError(null); setStarted(null); setStreamDuration(null)
+    if (!reason) { setSeeks([]); fellBack.current = false }
+    setNote(reason)
     const click = performance.now()
     startT0.current = click
     setTiming({})
     try {
-      const s = await api<Started>('/player/start', { method: 'POST', json: { item_id: itemId, mode, hevc } })
+      const allowHevc = hevc && hevcSupported
+      const s = await api<Started>('/player/start', { method: 'POST', json: { item_id: itemId, mode: useMode, hevc: allowHevc } })
       sessionRef.current = s.session
-      setStarted(s)
+      setStarted(s); setPlaying(useMode)
       setTiming((x) => ({ ...x, decision: performance.now() - click }))
+      const why = useMode === 'direct' ? blocker(s.decision, allowHevc) : null
+      if (why && !fellBack.current) {
+        fellBack.current = true
+        return start('1080p', at, `Plex wanted to send ${why} unchanged, which this browser can't play. Transcoding instead.`)
+      }
       const v = videoRef.current!
       if (Hls.isSupported()) {
-        const hls = new Hls({ maxBufferLength: 30, maxMaxBufferLength: 60, backBufferLength: 120, startPosition: 0 })
+        const hls = new Hls({ maxBufferLength: 30, maxMaxBufferLength: 60, backBufferLength: 120, startPosition: at })
         hlsRef.current = hls
         hls.on(Hls.Events.MANIFEST_PARSED, () => { setTiming((x) => ({ ...x, manifest: performance.now() - click })); v.play().catch(() => {}) })
-        hls.on(Hls.Events.ERROR, (_, d) => { if (d.fatal) setError(`Playback error: ${d.details}`) })
+        hls.on(Hls.Events.ERROR, (_, d) => {
+          if (!d.fatal) return
+          const codecError = /buffer(Append|IncompatibleCodecs|AddCodec)|IncompatibleCodecs/i.test(d.details)
+          if (codecError && useMode === 'direct' && !fellBack.current) {
+            fellBack.current = true
+            start('1080p', v.currentTime || at, `The browser rejected the direct stream (${d.details}). Transcoding instead.`)
+            return
+          }
+          setError(`Playback error: ${d.details}${s.decision.video ? ` · video ${s.decision.video.codec} ${s.decision.video.decision}` : ''}${s.decision.audio ? ` · audio ${s.decision.audio.codec} ${s.decision.audio.decision}` : ''}`)
+        })
         hls.loadSource(s.url)
         hls.attachMedia(v)
       } else if (v.canPlayType('application/vnd.apple.mpegurl')) {
         v.src = s.url
+        v.addEventListener('loadedmetadata', () => { if (at) v.currentTime = at }, { once: true })
         v.play().catch(() => {})
       } else setError('This browser cannot play HLS')
     } catch (e) {
@@ -283,7 +321,7 @@ function PlayerTest({ itemId }: { itemId: number }) {
             Allow HEVC {hevcSupported ? '(this browser can decode it)' : '(not supported in this browser)'}
           </label>
           <div className="mt-3 flex gap-2">
-            <button onClick={start} className="flex items-center gap-1.5 rounded-md bg-amber-500 px-3 py-1.5 font-medium text-zinc-950 hover:bg-amber-400">
+            <button onClick={() => start()} className="flex items-center gap-1.5 rounded-md bg-amber-500 px-3 py-1.5 font-medium text-zinc-950 hover:bg-amber-400">
               <Play size={14} />{started ? 'Restart' : 'Play'}
             </button>
             {started && (
@@ -292,14 +330,17 @@ function PlayerTest({ itemId }: { itemId: number }) {
               </button>
             )}
           </div>
+          {note && <p className="mt-3 text-xs text-amber-400">{note}</p>}
           {error && <p className="mt-3 text-red-400">{error}</p>}
         </div>
 
         {started && (
           <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
             <div className="font-medium text-zinc-200">{started.title}</div>
+            <Row k="Mode" v={playing === 'direct' ? 'Direct stream' : `Transcode ${playing}`} />
+            <Row k="File" v={[started.file?.codec, started.file?.dynamic_range].filter(Boolean).join(' · ') || '–'} />
             <Row k="Plex" v={started.decision.general ?? '–'} />
-            <Row k="Video" v={started.decision.video ? `${started.decision.video.codec ?? ''} ${started.decision.video.decision ?? ''}${started.decision.video.height ? ` · ${started.decision.video.height}p` : ''}` : '–'} />
+            <Row k="Video" v={started.decision.video ? `${started.decision.video.codec ?? ''} ${started.decision.video.decision ?? ''}${started.decision.video.height ? ` · ${started.decision.video.height}p` : ''}${started.decision.video.dovi ? ' · DV' : ''}` : '–'} />
             <Row k="Audio" v={started.decision.audio ? `${started.decision.audio.codec ?? ''} ${started.decision.audio.decision ?? ''}${started.decision.audio.channels ? ` · ${started.decision.audio.channels} ch` : ''}` : '–'} />
             {durationMismatch && <p className="mt-2 text-xs text-amber-400">Stream length {fmt(streamDuration!)} differs from the file ({fmt(started.duration!)}). Subtitle times may need a correction.</p>}
           </div>

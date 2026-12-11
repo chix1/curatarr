@@ -78,7 +78,9 @@ def _streams(decision: dict) -> dict:
             if kind and out[kind] is None:
                 out[kind] = {"codec": st.get("codec"), "decision": st.get("decision") or "copy",
                              "width": st.get("width"), "height": st.get("height"),
-                             "channels": st.get("channels"), "hw": st.get("transcodeHwRequested")}
+                             "channels": st.get("channels"), "hw": st.get("transcodeHwRequested"),
+                             "profile": st.get("profile"), "bit_depth": st.get("bitDepth"),
+                             "dovi": bool(st.get("DOVIPresent")), "color_trc": st.get("colorTrc")}
     except (KeyError, IndexError, TypeError):
         pass
     return out
@@ -97,7 +99,7 @@ async def start(item_id: int, mode: str = "direct", hevc: bool = False) -> dict:
     sid = uuid.uuid4().hex
     params = {
         "hasMDE": 1, "path": f"/library/metadata/{item['plex_key']}", "mediaIndex": 0, "partIndex": 0,
-        "protocol": "hls", "fastSeek": 1, "directPlay": 0, "directStreamAudio": 1, "copyts": 1,
+        "protocol": "hls", "fastSeek": 1, "directPlay": 0, "directStreamAudio": 0, "copyts": 1,
         "subtitles": "none", "audioBoost": 100, "location": "lan", "offset": 0,
         "session": sid, "X-Plex-Session-Identifier": sid,
         "X-Plex-Client-Profile-Extra": _profile_extra(hevc),
@@ -123,9 +125,11 @@ async def start(item_id: int, mode: str = "direct", hevc: bool = False) -> dict:
                      f"(video {((info['video'] or {}).get('decision') or '?')}, "
                      f"audio {((info['audio'] or {}).get('decision') or '?')})",
                      item_id=item_id, detail={"decision_ms": decision_ms, **info})
-    duration = await db.fetchone("SELECT MAX(duration) AS d FROM media_file WHERE item_id=?", (item_id,))
+    duration = await db.fetchone("SELECT MAX(duration) AS d, MAX(video_codec) AS codec, MAX(dynamic_range) AS dr "
+                                 "FROM media_file WHERE item_id=?", (item_id,))
     return {"session": sid, "url": f"/api/player/{sid}/start.m3u8", "decision": info,
-            "decision_ms": decision_ms, "duration": (duration or {}).get("d"), "title": item["title"]}
+            "decision_ms": decision_ms, "duration": (duration or {}).get("d"), "title": item["title"],
+            "file": {"codec": (duration or {}).get("codec"), "dynamic_range": (duration or {}).get("dr")}}
 
 
 def _rewrite(text: str, sid: str, base: str) -> str:

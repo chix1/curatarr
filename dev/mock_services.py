@@ -186,34 +186,42 @@ def photo(url: str, width: int = 300, height: int = 450):
 # like Plex restarting its transcoder.
 HLS_DIR = "/tmp/curatarr-mock-hls"
 HLS_LAST: dict[str, int] = {}
+HLS_KIND: dict[str, str] = {}
+# Titles that show the two ways direct stream can fail in a browser (by rating key):
+# Plex announces an HEVC copy, or Plex says H.264 but the stream is HEVC.
+HEVC_ANNOUNCED, HEVC_UNANNOUNCED = "102", "103"
 
 
-def _hls():
+def _hls(kind: str = "h264"):
     import os
     import subprocess
-    if not os.path.exists(f"{HLS_DIR}/index.m3u8"):
-        os.makedirs(HLS_DIR, exist_ok=True)
+    d = HLS_DIR if kind == "h264" else f"{HLS_DIR}-hevc"
+    if not os.path.exists(f"{d}/index.m3u8"):
+        os.makedirs(d, exist_ok=True)
+        codec = ["-c:v", "libx264", "-preset", "ultrafast"] if kind == "h264" else ["-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1"]
         subprocess.run(["ffmpeg", "-y", "-v", "error",
                         "-f", "lavfi", "-i", "testsrc=size=640x360:rate=24:duration=300:decimals=1",
                         "-f", "lavfi", "-i", "sine=frequency=330:duration=300",
-                        "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-keyint_min", "48",
+                        *codec, "-g", "48", "-keyint_min", "48",
                         "-c:a", "aac", "-b:a", "96k", "-f", "hls", "-hls_time", "4", "-hls_playlist_type", "vod",
-                        "-hls_segment_filename", f"{HLS_DIR}/%05d.ts", f"{HLS_DIR}/index.m3u8"], check=True)
-    return HLS_DIR
+                        "-hls_segment_filename", f"{d}/%05d.ts", f"{d}/index.m3u8"], check=True)
+    return d
 
 
 @plex.get("/video/:/transcode/universal/decision")
 def tc_decision(path: str, directStream: int = 1, request: Request = None):
     copy = "copy" if directStream else "transcode"
+    codec = "hevc" if directStream and path.endswith("/" + HEVC_ANNOUNCED) else "h264"
     return {"MediaContainer": {"generalDecisionText": "Direct Stream" if directStream else "Transcode",
             "Metadata": [{"Media": [{"container": "mpegts", "protocol": "hls", "Part": [{"Stream": [
-                {"streamType": 1, "codec": "h264", "decision": copy, "width": 640, "height": 360},
+                {"streamType": 1, "codec": codec, "decision": copy, "width": 640, "height": 360},
                 {"streamType": 2, "codec": "aac", "decision": "transcode", "channels": 2}]}]}]}]}}
 
 
 @plex.get("/video/:/transcode/universal/start.m3u8")
-def tc_start(session: str):
-    _hls()
+def tc_start(session: str, path: str = "", directStream: int = 1):
+    HLS_KIND[session] = "hevc" if directStream and path.rsplit("/", 1)[-1] in (HEVC_ANNOUNCED, HEVC_UNANNOUNCED) else "h264"
+    _hls(HLS_KIND[session])
     return Response(f"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=640x360\nsession/{session}/base/index.m3u8\n",
                     media_type="application/vnd.apple.mpegurl")
 
@@ -221,7 +229,7 @@ def tc_start(session: str):
 @plex.get("/video/:/transcode/universal/session/{sid}/base/{name}")
 def tc_segment(sid: str, name: str):
     import time
-    d = _hls()
+    d = _hls(HLS_KIND.get(sid, "h264"))
     data = open(f"{d}/{name}", "rb").read()
     if name.endswith(".m3u8"):
         return Response(data, media_type="application/vnd.apple.mpegurl")
