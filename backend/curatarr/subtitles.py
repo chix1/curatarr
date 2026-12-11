@@ -22,7 +22,7 @@ from .scanner import find_sidecars, map_path
 TEXT_FORMATS = {"srt", "ass", "ssa", "vtt", "sub"}
 IMAGE_CODECS = {"pgs", "hdmv_pgs_subtitle", "vobsub", "dvd_subtitle", "dvb_subtitle", "dvdsub"}
 DICT_DIR = Path(os.environ.get("CURATARR_DICT_DIR", "/usr/share/curatarr/dict"))
-ANALYSER_VERSION = 6
+ANALYSER_VERSION = 7
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS subtitle (
@@ -184,8 +184,6 @@ def analyse_text(raw: bytes, fmt: str, language: str | None, video_duration: flo
     tokens_total = 0
     unknown = Counter()
     unknown_examples: list = []
-    aao_sure, aao_ambiguous = Counter(), Counter()
-    aao_examples: list = []
     no_aao_examples: list = []
     letters = special = 0
     hits = {"sv": 0, "en": 0}
@@ -234,14 +232,6 @@ def analyse_text(raw: bytes, fmt: str, language: str | None, video_duration: flo
             unknown[lw] += 1
             if len(unknown_examples) < 6 and unknown[lw] == 1:
                 _example(unknown_examples, line, start, n=6, hl=[w])
-            if lang == "sv" and ("a" in lw or "o" in lw):
-                found = [v for v in _variants(lw) if v in own]
-                if len(found) == 1:
-                    aao_sure[f"{lw}→{found[0]}"] += 1
-                elif len(found) > 1:
-                    aao_ambiguous[f"{lw}→{'/'.join(sorted(found)[:3])}"] += 1
-                if found:
-                    _example(aao_examples, line, start, n=8, hl=[w])
 
     if broken:
         n_moji, moji = broken, moji_examples
@@ -251,9 +241,6 @@ def analyse_text(raw: bytes, fmt: str, language: str | None, video_duration: flo
     known = sum(unknown.values())
     m["unknown_pct"] = round(100 * known / tokens_total, 1) if tokens_total and own is not None else None
     m["unknown_top"] = [w for w, _ in unknown.most_common(12)]
-    m["aao_sure"] = sum(aao_sure.values())
-    m["aao_ambiguous"] = sum(aao_ambiguous.values())
-    m["aao_top"] = [k for k, _ in (aao_sure + aao_ambiguous).most_common(10)]
     m["aao_pct"] = round(100 * special / letters, 2) if letters else None
     if dict_sv and dict_en and tokens_total >= 30:
         sv, en = hits["sv"] / tokens_total, hits["en"] / tokens_total
@@ -288,12 +275,6 @@ def analyse_text(raw: bytes, fmt: str, language: str | None, video_duration: flo
     elif lang == "sv" and m["aao_pct"] is not None and tokens_total > 200 and m["aao_pct"] < 0.6:
         score -= 45
         add("no_aao", 1, "high", False, no_aao_examples, aao_pct=m["aao_pct"])
-    elif m["aao_sure"] + m["aao_ambiguous"]:
-        p_sure = min(20, 800 * m["aao_sure"] / max(1, tokens_total))
-        p_amb = min(15, 800 * m["aao_ambiguous"] / max(1, tokens_total))
-        score -= p_sure + p_amb
-        add("aao", m["aao_sure"] + m["aao_ambiguous"], "medium", False, aao_examples, sure=m["aao_sure"],
-            ambiguous=m["aao_ambiguous"], words=m["aao_top"])
     if n_ocr:
         p = min(30, 600 * n_ocr / lines)
         score -= p

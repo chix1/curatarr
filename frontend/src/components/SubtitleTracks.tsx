@@ -225,6 +225,25 @@ function Details({ t, labels, lab, issues }: { t: SubTrack; labels: Record<strin
   )
 }
 
+/** Old and new line with only the characters that differ marked: red what goes, green what comes. */
+function CharDiff({ a, b }: { a: string; b: string }) {
+  let p = 0
+  while (p < a.length && p < b.length && a[p] === b[p]) p++
+  let q = 0
+  while (q < a.length - p && q < b.length - p && a[a.length - 1 - q] === b[b.length - 1 - q]) q++
+  const pre = a.slice(0, p), suf = a.slice(a.length - q)
+  const gone = a.slice(p, a.length - q), came = b.slice(p, b.length - q)
+  const show = (t: string) => t.replace(/ /g, '␣')
+  return (
+    <>
+      {pre}
+      {gone && <span className="rounded bg-red-500/30 text-red-100 line-through decoration-red-300/60">{show(gone)}</span>}
+      {came && <span className="rounded bg-emerald-500/30 text-emerald-100">{show(came)}</span>}
+      {suf}
+    </>
+  )
+}
+
 function summarise(rows: SubTrack[]): string {
   const c: Record<string, number> = {}
   rows.forEach((r) => { const l = (ROLE_LABEL[r.role ?? ''] ?? r.role ?? '').toLowerCase(); c[l] = (c[l] ?? 0) + 1 })
@@ -278,11 +297,10 @@ function Proposal({ fx, labUrl, busy, onAction, onRedo }:
           {shown.map((c, i) => (
             <div key={i} className="grid grid-cols-[4rem_minmax(0,1fr)] gap-3">
               <span className="font-mono text-zinc-500">{fmtTime(c.t)}</span>
-              <span>
-                {c.old != null && <span className="text-red-300/80 line-through decoration-red-400/50">{c.old}</span>}
-                {c.old != null && c.new != null && <span className="text-zinc-600"> → </span>}
-                {c.new != null && <span className="text-emerald-300">{c.new}</span>}
-                {c.new == null && <span className="ml-2 text-zinc-500">removed</span>}
+              <span className="text-zinc-300">
+                {c.old != null && c.new != null ? <CharDiff a={c.old} b={c.new} />
+                  : c.old != null ? <><span className="rounded bg-red-500/20 text-red-200">{c.old}</span><span className="ml-2 text-zinc-500">removed</span></>
+                  : <><span className="rounded bg-emerald-500/20 text-emerald-200">{c.new}</span><span className="ml-2 text-zinc-500">added</span></>}
               </span>
             </div>
           ))}

@@ -65,7 +65,7 @@ def tools() -> dict:
     return {
         "subcleaner": {"installed": subcleaner_path().exists(), "what": "Removes ads (Swedish and English profiles)",
                        "note": "No licence, so it can't ship in the image; downloaded from GitHub into /config on request"},
-        "cleanit": {"installed": bool(shutil.which("cleanit")), "what": "OCR errors (English), tidy-up, hearing-impaired cues, styling"},
+        "cleanit": {"installed": bool(shutil.which("cleanit")), "what": "OCR errors (English) and hearing-impaired cues"},
         "ffsubsync": {"installed": bool(shutil.which("ffsubsync")), "what": "Timing and framerate, against another subtitle of the same title"},
     }
 
@@ -270,7 +270,8 @@ async def propose(job: jobs.Job, sub_id: int) -> str:
     fixed = ftfy.fix_text(text)
     pysubs2.SSAFile.from_string(fixed).save(str(current), format_="srt", encoding="utf-8")
     original = _cues(current)
-    steps = [{"tool": "ftfy", "what": "Broken characters", "changed": len(diff_cues(_cues_from_text(text), original))}]
+    steps = [{"tool": "ftfy", "what": "Broken characters",
+              "changed": len(diff_cues(_cues_from_text(text), _cues_from_text(fixed))) if fixed != text else 0}]
 
     async def step(n: int, tool: str, what: str, args_for) -> None:
         nonlocal current
@@ -286,21 +287,24 @@ async def propose(job: jobs.Job, sub_id: int) -> str:
         steps.append({"tool": tool, "what": what, "changed": len(ch), "changes": ch[:200]})
         current = nxt
 
-    await job.set_total(3)
+    await job.set_total(4)
     if subcleaner_path().exists():
         await job.advance(0, message="subcleaner: ads")
         await step(1, "subcleaner", "Ads", lambda f: [sys.executable, str(subcleaner_path()), str(f), "-l", lang, "--no-log", "--silent"])
     else:
         steps.append({"tool": "subcleaner", "what": "Ads", "skipped": "not installed (Settings → Subtitle tools)"})
     await job.advance(1, message="cleanit")
-    tags = ["-t", "tidy", "-t", "no-sdh", "-t", "no-style"] + (["-t", "ocr"] if lang == "en" else [])
-    await step(2, "cleanit", "OCR, tidy-up, hearing-impaired cues" if lang == "en" else "Tidy-up, hearing-impaired cues",
-               lambda f: ["cleanit", "-l", lang, *tags, str(f)])
+    # Only cleanit's rules that fix something real. Its "tidy" rules follow English style and change
+    # Swedish dialogue dashes and spacing for the worse, and "no-style" drops italics, which often
+    # mean something (songs, voices off screen), so neither is used.
+    if lang == "en":
+        await step(2, "cleanit", "OCR errors", lambda f: ["cleanit", "-l", lang, "-t", "ocr", str(f)])
+    await step(3, "cleanit", "Hearing-impaired cues", lambda f: ["cleanit", "-l", lang, "-t", "no-sdh", str(f)])
     await job.advance(1, message="ffsubsync")
     ref, ref_name, trusted = await _reference(sub)
     sync = {"tool": "ffsubsync", "what": "Timing"}
     if ref:
-        out_file = work / f"step3.{lang}.srt"
+        out_file = work / f"step4.{lang}.srt"
         code, out = await _run(["ffsubsync", str(ref), "-i", str(current), "-o", str(out_file)], cwd=work, timeout=900)
         off = re.search(r"offset seconds:\s*(-?[\d.]+)", out)
         scale = re.search(r"framerate scale factor:\s*([\d.]+)", out)
