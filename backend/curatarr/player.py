@@ -129,6 +129,7 @@ async def start(item_id: int, mode: str = "direct", hevc: bool = False) -> dict:
     _sessions[sid] = {"base": base, "headers": headers, "params": params, "item_id": item_id,
                       "used": time.time()}
     info = _streams(decision)
+    _sessions[sid]["codecs"] = _codecs(info)
     await events.log("plex", f"Player: started {mode} stream of {item['title']} "
                      f"(video {((info['video'] or {}).get('decision') or '?')}, "
                      f"audio {((info['audio'] or {}).get('decision') or '?')})",
@@ -138,6 +139,24 @@ async def start(item_id: int, mode: str = "direct", hevc: bool = False) -> dict:
     return {"session": sid, "url": f"/api/player/{sid}/start.m3u8", "decision": info,
             "decision_ms": decision_ms, "duration": (duration or {}).get("d"), "title": item["title"],
             "file": {"codec": (duration or {}).get("codec"), "dynamic_range": (duration or {}).get("dr")}}
+
+
+def _codecs(info: dict) -> str:
+    """The CODECS attribute for the master playlist, from Plex's decision. Plex leaves it out,
+    and without it the browser player sets up only the tracks it finds in the first segment;
+    Plex's first transcoded segment often has no audio, so audio then has nowhere to go."""
+    video = ((info.get("video") or {}).get("codec") or "h264").lower()
+    v = "hvc1.2.4.L153.B0" if video in ("hevc", "h265") else "avc1.640028"
+    return f"{v},mp4a.40.2"
+
+
+def _add_codecs(text: str, codecs: str) -> str:
+    out = []
+    for line in text.splitlines():
+        if line.startswith("#EXT-X-STREAM-INF:") and "CODECS=" not in line:
+            line = f'{line},CODECS="{codecs}"'
+        out.append(line)
+    return "\n".join(out) + "\n"
 
 
 def _rewrite(text: str, sid: str, base: str) -> str:
@@ -174,6 +193,8 @@ async def proxy(sid: str, path: str, query: str):
         body = await resp.aread()
         await resp.aclose()
         text = _rewrite(body.decode("utf-8", "replace"), sid, sess["base"])
+        if "#EXT-X-STREAM-INF" in text and sess.get("codecs"):
+            text = _add_codecs(text, sess["codecs"])
         return resp.status_code, "application/vnd.apple.mpegurl", text.encode()
     return resp.status_code, ctype or "video/mp2t", resp
 

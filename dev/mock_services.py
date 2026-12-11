@@ -190,18 +190,22 @@ HLS_KIND: dict[str, str] = {}
 # Titles that show the two ways direct stream can fail in a browser (by rating key):
 # Plex announces an HEVC copy, or Plex says H.264 but the stream is HEVC.
 HEVC_ANNOUNCED, HEVC_UNANNOUNCED = "102", "103"
+# A title whose first segment has no audio, like Plex's transcoder can produce.
+AUDIO_LATE = "104"
 
 
 def _hls(kind: str = "h264"):
     import os
     import subprocess
-    d = HLS_DIR if kind == "h264" else f"{HLS_DIR}-hevc"
+    d = {"h264": HLS_DIR, "hevc": f"{HLS_DIR}-hevc", "late": f"{HLS_DIR}-late"}[kind]
     if not os.path.exists(f"{d}/index.m3u8"):
         os.makedirs(d, exist_ok=True)
-        codec = ["-c:v", "libx264", "-preset", "ultrafast"] if kind == "h264" else ["-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1"]
+        codec = (["-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1"] if kind == "hevc"
+                 else ["-c:v", "libx264", "-preset", "ultrafast"])
+        late = ["-itsoffset", "4.5"] if kind == "late" else []
         subprocess.run(["ffmpeg", "-y", "-v", "error",
                         "-f", "lavfi", "-i", "testsrc=size=640x360:rate=24:duration=300:decimals=1",
-                        "-f", "lavfi", "-i", "sine=frequency=330:duration=300",
+                        *late, "-f", "lavfi", "-i", "sine=frequency=330:duration=300",
                         *codec, "-g", "48", "-keyint_min", "48",
                         "-c:a", "aac", "-b:a", "96k", "-f", "hls", "-hls_time", "4", "-hls_playlist_type", "vod",
                         "-hls_segment_filename", f"{d}/%05d.ts", f"{d}/index.m3u8"], check=True)
@@ -220,7 +224,9 @@ def tc_decision(path: str, directStream: int = 1, request: Request = None):
 
 @plex.get("/video/:/transcode/universal/start.m3u8")
 def tc_start(session: str, path: str = "", directStream: int = 1):
-    HLS_KIND[session] = "hevc" if directStream and path.rsplit("/", 1)[-1] in (HEVC_ANNOUNCED, HEVC_UNANNOUNCED) else "h264"
+    key = path.rsplit("/", 1)[-1]
+    HLS_KIND[session] = ("hevc" if directStream and key in (HEVC_ANNOUNCED, HEVC_UNANNOUNCED)
+                         else "late" if key == AUDIO_LATE else "h264")
     _hls(HLS_KIND[session])
     return Response(f"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=640x360\nsession/{session}/base/index.m3u8\n",
                     media_type="application/vnd.apple.mpegurl")

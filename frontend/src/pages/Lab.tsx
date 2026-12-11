@@ -41,6 +41,27 @@ function cueAt(cues: Cue[], t: number): string {
   return lines.join('\n')
 }
 
+/**
+ * Plex's first transcoded segment often carries video only; the audio starts in the next one.
+ * hls.js then sets up the browser with a video buffer alone, and fails when audio arrives
+ * ("Attempting to append to the audio SourceBuffer, but it does not exist").
+ * When the playlist says there is audio, announce an AAC track up front so both buffers exist.
+ */
+function announceAudio(hls: Hls) {
+  const trigger = hls.trigger.bind(hls) as (event: string, data: unknown) => boolean
+  ;(hls as unknown as { trigger: typeof trigger }).trigger = (event, data) => {
+    if (event === Hls.Events.BUFFER_CODECS) {
+      const d = data as { audio?: unknown; video?: unknown; audiovideo?: unknown }
+      const lvl = hls.levels?.[0]
+      const wantsAudio = !!(lvl?.audioCodec || /mp4a/.test(lvl?.attrs?.CODECS ?? ''))
+      if (d.video && !d.audio && !d.audiovideo && wantsAudio) {
+        d.audio = { id: 'main', container: 'audio/mp4', codec: 'mp4a.40.2', levelCodec: 'mp4a.40.2', metadata: { channelCount: 2 } }
+      }
+    }
+    return trigger(event, data)
+  }
+}
+
 export default function Lab() {
   const [params, setParams] = useSearchParams()
   const itemId = Number(params.get('item')) || null
@@ -233,6 +254,7 @@ function PlayerTest({ itemId }: { itemId: number }) {
       if (Hls.isSupported()) {
         const hls = new Hls({ maxBufferLength: 30, maxMaxBufferLength: 60, backBufferLength: 120, startPosition: at })
         hlsRef.current = hls
+        announceAudio(hls)
         hls.on(Hls.Events.MANIFEST_PARSED, () => { setTiming((x) => ({ ...x, manifest: performance.now() - click })); v.play().catch(() => {}) })
         hls.on(Hls.Events.ERROR, (_, d) => {
           if (!d.fatal) return
