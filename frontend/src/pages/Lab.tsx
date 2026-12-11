@@ -12,6 +12,8 @@ type Decision = { general?: string; video?: { codec?: string; decision?: string;
 type Started = { session: string; url: string; decision: Decision; decision_ms: number; duration?: number; title: string
   file?: { codec?: string; dynamic_range?: string } }
 type Mode = 'direct' | '1080p' | '720p'
+type TStatus = { found: boolean; speed?: number; throttled?: boolean; video?: string; width?: number; height?: number
+  source_codec?: string; hw_requested?: boolean; hw_decoding?: string; hw_encoding?: string }
 type Source = { id: string; file: string; language?: string; forced?: boolean; sdh?: boolean }
 type Seek = { from: number; to: number; ms: number; buffered: boolean }
 
@@ -126,6 +128,9 @@ function PlayerTest({ itemId }: { itemId: number }) {
   const [mode, setMode] = useState<Mode>('direct')
   const [note, setNote] = useState<string | null>(null)
   const [diag, setDiag] = useState<string[]>([])
+  const [tstatus, setTstatus] = useState<TStatus | null>(null)
+  const [ahead, setAhead] = useState(0)
+  const [stalls, setStalls] = useState(0)
   const [playing, setPlaying] = useState<Mode | null>(null)
   const fellBack = useRef(false)
   const hevcSupported = useMemo(() => typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported(HEVC_MIME), [])
@@ -172,6 +177,21 @@ function PlayerTest({ itemId }: { itemId: number }) {
     return () => clearInterval(t)
   }, [started])
 
+  // Plex's transcoder speed and the buffer ahead, to tell a slow server from a slow network.
+  useEffect(() => {
+    if (!started) return
+    const t = setInterval(() => {
+      const v = videoRef.current
+      if (v) {
+        let a = 0
+        for (let i = 0; i < v.buffered.length; i++) if (v.currentTime >= v.buffered.start(i) - 0.2 && v.currentTime <= v.buffered.end(i)) a = v.buffered.end(i) - v.currentTime
+        setAhead(a)
+      }
+      if (sessionRef.current) api<TStatus>(`/player/${sessionRef.current}/status`).then(setTstatus).catch(() => {})
+    }, 2000)
+    return () => clearInterval(t)
+  }, [started])
+
   // Draw the subtitle on every presented frame, so it is right even straight after a seek.
   useEffect(() => {
     const v = videoRef.current
@@ -204,6 +224,8 @@ function PlayerTest({ itemId }: { itemId: number }) {
     }
     const onTime = () => { lastTime.current = v.currentTime; setNow(v.currentTime) }
     const onMeta = () => setStreamDuration(isFinite(v.duration) ? v.duration : null)
+    const onWaiting = () => { if (!v.seeking && v.currentTime > 0.5) setStalls((n) => n + 1) }
+    v.addEventListener('waiting', onWaiting)
     v.addEventListener('seeking', onSeeking)
     v.addEventListener('timeupdate', onTime)
     v.addEventListener('seeked', () => draw(v.currentTime))
@@ -211,7 +233,7 @@ function PlayerTest({ itemId }: { itemId: number }) {
     return () => {
       if (hasRvfc) v.cancelVideoFrameCallback(handle); else cancelAnimationFrame(raf)
       v.removeEventListener('seeking', onSeeking); v.removeEventListener('timeupdate', onTime)
-      v.removeEventListener('durationchange', onMeta)
+      v.removeEventListener('durationchange', onMeta); v.removeEventListener('waiting', onWaiting)
     }
   }, [draw, started])
 
@@ -235,6 +257,7 @@ function PlayerTest({ itemId }: { itemId: number }) {
   const start = async (useMode: Mode = mode, at = 0, reason: string | null = null) => {
     stop(); setError(null); setStarted(null); setStreamDuration(null)
     if (!reason) { setSeeks([]); fellBack.current = false; setDiag([]) }
+    setTstatus(null); setStalls(0)
     setNote(reason)
     const click = performance.now()
     startT0.current = click
@@ -389,6 +412,20 @@ function PlayerTest({ itemId }: { itemId: number }) {
           <Row k="First frame" v={ms(timing.frame)} strong />
           <Row k="Seek, new position" v={ms(avg(unbuffered.map((s) => s.ms)))} strong />
           <Row k="Seek, already loaded" v={ms(avg(seeks.filter((s) => s.buffered).map((s) => s.ms)))} />
+          <Row k="Buffered ahead" v={started ? `${ahead.toFixed(0)} s` : '–'} />
+          <Row k="Stalls while playing" v={started ? String(stalls) : '–'} strong={stalls > 0} />
+          {tstatus?.found && (
+            <>
+              <Row k="Plex transcoder" v={`${tstatus.speed != null ? `${Number(tstatus.speed).toFixed(1)}x` : '–'}${tstatus.throttled ? ' · ahead, resting' : ''}`} strong />
+              <Row k="Hardware" v={tstatus.hw_requested
+                ? `decode ${tstatus.hw_decoding || 'no'} · encode ${tstatus.hw_encoding || 'no'}`
+                : 'not used'} />
+              {tstatus.speed != null && tstatus.speed < 1.1 && !tstatus.throttled && (
+                <p className="mt-2 text-xs text-amber-400">Plex transcodes slower than real time, so playback will buffer. Try 720p{tstatus.hw_requested ? '' : ', or turn on hardware transcoding in Plex'}.</p>
+              )}
+            </>
+          )}
+          {started && tstatus && !tstatus.found && <Row k="Plex transcoder" v="no session found" />}
           {seeks.length > 0 && (
             <div className="mt-3 space-y-0.5 font-mono text-xs text-zinc-500">
               {seeks.map((s, i) => (

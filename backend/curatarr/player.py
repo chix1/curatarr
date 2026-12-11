@@ -35,7 +35,9 @@ CLIENT_HEADERS = {
 
 MODES = {
     # Copy the video when the browser can play it; audio always becomes AAC.
-    "direct": {"directStream": 1, "videoQuality": 100, "maxVideoBitrate": 200000},
+    # If Plex has to transcode after all, never at 4K: 1080p is plenty to check subtitles
+    # and a quarter of the work.
+    "direct": {"directStream": 1, "videoQuality": 100, "videoResolution": "1920x1080", "maxVideoBitrate": 200000},
     "1080p": {"directStream": 0, "videoQuality": 100, "videoResolution": "1920x1080", "maxVideoBitrate": 20000},
     "720p": {"directStream": 0, "videoQuality": 90, "videoResolution": "1280x720", "maxVideoBitrate": 4000},
 }
@@ -205,6 +207,26 @@ async def ping(sid: str):
         raise LookupError("Unknown or expired player session")
     sess["used"] = time.time()
     await _client().get(f"{sess['base']}{TRANSCODE}/ping", params={"session": sid}, headers=sess["headers"])
+
+
+async def status(sid: str) -> dict:
+    """How Plex's transcoder is doing for this session: speed and hardware use."""
+    sess = _sessions.get(sid)
+    if not sess:
+        raise LookupError("Unknown or expired player session")
+    sess["used"] = time.time()
+    resp = await _client().get(f"{sess['base']}/transcode/sessions", headers=sess["headers"])
+    if resp.status_code >= 400:
+        return {"found": False}
+    for ts in (resp.json().get("MediaContainer", {}) or {}).get("TranscodeSession", []) or []:
+        if sid in str(ts.get("key", "")):
+            return {"found": True, "speed": ts.get("speed"), "throttled": ts.get("throttled"),
+                    "progress": ts.get("progress"), "video": ts.get("videoDecision"), "audio": ts.get("audioDecision"),
+                    "width": ts.get("width"), "height": ts.get("height"),
+                    "source_codec": ts.get("sourceVideoCodec"),
+                    "hw_requested": ts.get("transcodeHwRequested"), "hw_decoding": ts.get("transcodeHwDecoding"),
+                    "hw_encoding": ts.get("transcodeHwEncoding"), "hw_full": ts.get("transcodeHwFullPipeline")}
+    return {"found": False}
 
 
 async def stop(sid: str):

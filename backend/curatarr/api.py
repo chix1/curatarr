@@ -854,6 +854,12 @@ async def player_ping(sid: str):
     return {"ok": True}
 
 
+@router.get("/player/{sid}/status")
+async def player_status(sid: str):
+    from . import player
+    return await _player(player.status(sid))
+
+
 @router.post("/player/{sid}/stop")
 async def player_stop(sid: str):
     from . import player

@@ -246,6 +246,15 @@ def tc_segment(sid: str, name: str):
     return Response(data, media_type="video/mp2t")
 
 
+@plex.get("/transcode/sessions")
+def tc_sessions():
+    return {"MediaContainer": {"TranscodeSession": [
+        {"key": f"/transcode/sessions/{sid}", "speed": 2.4, "throttled": False, "progress": 12.5,
+         "videoDecision": "transcode", "audioDecision": "transcode", "width": 1920, "height": 1080,
+         "sourceVideoCodec": "hevc", "transcodeHwRequested": True, "transcodeHwDecoding": "vaapi",
+         "transcodeHwEncoding": "vaapi", "transcodeHwFullPipeline": True} for sid in HLS_KIND]}}
+
+
 @plex.get("/video/:/transcode/universal/ping")
 @plex.get("/video/:/transcode/universal/stop")
 def tc_ping(session: str = ""):
