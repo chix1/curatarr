@@ -46,7 +46,8 @@ export function useLiveEvents() {
         invalidate('["items"]')
       })
       es.addEventListener('library', () => {
-        invalidate('["plex-sections"]', '["items"]', '["item"]', '["stats"]')
+        invalidate('["plex-sections"]', '["items"]', '["item"]', '["stats"]',
+          '["item-subs"]', '["subs"]', '["subs-overview"]', '["subsources"]', '["subs-activity"]')
       })
       es.addEventListener('automations', () => invalidate('["automations"]'))
       es.addEventListener('connections', () => {

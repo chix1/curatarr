@@ -13,7 +13,14 @@ const sevTone: Record<string, string> = {
 export default function SubtitleTracks({ itemId }: { itemId: number }) {
   const tracks = useQuery({ queryKey: ['item-subs', itemId], queryFn: () => api<SubTrack[]>(`/items/${itemId}/subtitles`) })
   const ov = useQuery({ queryKey: ['subs-overview'], queryFn: () => api<SubOverview>('/subtitles/overview') })
-  const again = useMutation({ mutationFn: () => api(`/items/${itemId}/subtitles/analyse`, { method: 'POST' }) })
+  const again = useMutation({ mutationFn: () => api<{ job_id: number }>(`/items/${itemId}/subtitles/analyse`, { method: 'POST' }) })
+  const last = useQuery({
+    queryKey: ['subs-activity', itemId],
+    queryFn: () => api<{ message: string; ts?: string; created_at?: string; level?: string }[]>(`/activity?item_id=${itemId}&source=subtitles&limit=1`),
+  })
+  const jobsQ = useQuery({ queryKey: ['jobs'], queryFn: () => api<{ id: number; status: string }[]>('/jobs') })
+  const jobList = jobsQ.data ?? []
+  const running = again.isPending || (!!again.data && jobList.some((j) => j.id === again.data!.job_id && ['queued', 'running', 'paused'].includes(j.status)))
   const labels = ov.data?.labels ?? {}
   const list = tracks.data ?? []
   const external = list.filter((t) => t.kind === 'external')
@@ -23,9 +30,11 @@ export default function SubtitleTracks({ itemId }: { itemId: number }) {
     <div className="max-w-5xl space-y-4">
       <div className="flex items-center gap-3">
         <span className="text-sm text-zinc-500">{external.length} external · {embedded.length} embedded</span>
-        <button onClick={() => again.mutate()} disabled={again.isPending}
+        {again.isError && <span className="text-xs text-red-400">{(again.error as Error).message}</span>}
+        {last.data?.[0] && <span className="text-xs text-zinc-500">{last.data[0].message}</span>}
+        <button onClick={() => again.mutate()} disabled={running}
           className="ml-auto flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-sm text-zinc-200 hover:border-zinc-500">
-          <RefreshCcw size={14} className={clsx(again.isPending && 'animate-spin')} />Analyse again
+          <RefreshCcw size={14} className={clsx(running && 'animate-spin')} />{running ? 'Analysing…' : 'Analyse again'}
         </button>
       </div>
       {list.length === 0 && !tracks.isLoading && (

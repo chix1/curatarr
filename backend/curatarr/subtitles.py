@@ -416,7 +416,11 @@ async def analyse(job: jobs.Job, *, mode: str = "pending", item_id: int | None =
     events.library_changed()
     msg = (f"Subtitles: looked at {len(rows)} files, read {totals['read']} subtitle files, "
            f"{totals['unchanged']} unchanged" + (f", {totals['missing']} files not reachable" if totals["missing"] else ""))
-    await job.log("subtitles", msg, level="success")
+    if item_id and not totals["read"] and not totals["unchanged"] and totals["missing"]:
+        msg = "The video file is not reachable inside the container, so its subtitles could not be read. Check the path mappings."
+        await job.log("subtitles", msg, level="warning", item_id=item_id)
+        return msg
+    await job.log("subtitles", msg, level="success", item_id=item_id)
     return msg
 
 
