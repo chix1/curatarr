@@ -74,6 +74,9 @@ Curatarr's settings.
 - [x] **Replace**: the current file as Radarr/Sonarr see it (quality, each custom format with its score, release,
   history, profile cutoff), interactive search with everything Radarr/Sonarr show (score and quality versus the
   current file, size, age, peers, indexer, languages, flags, every rejection), grab, and follow the download
+- [x] **Player lab**: play any title from Plex in the browser the way Plex Web does (direct stream or transcode,
+  the Plex token stays in Curatarr), with Curatarr's own subtitle drawn on top on every frame; measures start
+  and seek times. The base for the subtitle review page.
 - [ ] **Deep HDR read** for HDR files only: HDR10+ dynamic metadata, MaxCLL/MaxFALL, mastering display,
   Dolby Vision FEL/MEL and CM version
 - [ ] **3. Subtitles via Bazarr**: search and pick manually, download missing, sync, Bazarr mods for

@@ -825,3 +825,66 @@ async def replace_grab(item_id: int, body: dict = Body()):
     if not body.get("guid"):
         raise HTTPException(422, "guid required")
     return {"job_id": await _guarded(replace.grab(item_id, body["guid"]))}
+
+
+# ---------------------------------------------------------------- player (Plex stream + Curatarr subtitles)
+
+async def _player(coro):
+    import httpx
+    try:
+        return await _guarded(coro)
+    except RuntimeError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"Could not reach Plex: {exc}") from exc
+
+
+@router.post("/player/start")
+async def player_start(body: dict = Body()):
+    from . import player
+    if not body.get("item_id"):
+        raise HTTPException(422, "item_id required")
+    return await _player(player.start(int(body["item_id"]), body.get("mode") or "direct", bool(body.get("hevc"))))
+
+
+@router.post("/player/{sid}/ping")
+async def player_ping(sid: str):
+    from . import player
+    await _player(player.ping(sid))
+    return {"ok": True}
+
+
+@router.post("/player/{sid}/stop")
+async def player_stop(sid: str):
+    from . import player
+    await player.stop(sid)
+    return {"ok": True}
+
+
+@router.get("/player/{sid}/{path:path}")
+async def player_proxy(sid: str, path: str, request: Request):
+    from . import player
+    status_code, ctype, body = await _player(player.proxy(sid, path, request.url.query))
+    if isinstance(body, bytes):
+        return Response(body, status_code=status_code, media_type=ctype, headers={"Cache-Control": "no-store"})
+
+    async def chunks():
+        try:
+            async for chunk in body.aiter_raw():
+                yield chunk
+        finally:
+            await body.aclose()
+    headers = {k: v for k, v in body.headers.items() if k.lower() in ("content-length",)}
+    return StreamingResponse(chunks(), status_code=status_code, media_type=ctype, headers=headers)
+
+
+@router.get("/items/{item_id}/subtitles/sources")
+async def subtitle_sources(item_id: int):
+    from . import player
+    return await player.subtitle_sources(item_id)
+
+
+@router.get("/items/{item_id}/subtitles/cues")
+async def subtitle_cues(item_id: int, source: str):
+    from . import player
+    return await _guarded(player.subtitle_cues(item_id, source))

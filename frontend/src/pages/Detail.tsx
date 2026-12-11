@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { ChevronLeft, ExternalLink, Layers, RefreshCcw, Wand2 } from 'lucide-react'
+import { ChevronLeft, ExternalLink, FlaskConical, Layers, RefreshCcw, Wand2 } from 'lucide-react'
 import clsx from 'clsx'
 import {
   api, formatBytes, imageUrl, resolution,
@@ -76,6 +76,12 @@ export default function Detail() {
                   className={clsx('inline-flex items-center gap-2 rounded-lg border bg-zinc-900 px-3 py-1.5 text-sm hover:border-zinc-500', mux.isError ? 'border-red-500/60 text-red-300' : 'border-zinc-700 text-zinc-200')}>
                   <Layers size={14} />{mux.isSuccess ? 'Sent to Muxarr' : 'Run Muxarr'}
                 </button>
+              )}
+              {item.kind !== 'show' && (
+                <Link to={`/lab?item=${item.id}`} title="Play from Plex with Curatarr's subtitle on top"
+                  className="inline-flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-sm text-zinc-200 hover:border-zinc-500">
+                  <FlaskConical size={14} />Play in lab
+                </Link>
               )}
               <button onClick={() => scan.mutate()} disabled={scan.isPending}
                 className=" inline-flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-sm text-zinc-200 hover:border-zinc-500">

@@ -181,6 +181,63 @@ def photo(url: str, width: int = 300, height: int = 450):
     return Response(buf.getvalue(), media_type="image/jpeg")
 
 
+# ---- Universal transcoder, enough of it to test the player. One pre-made 5 minute HLS stream with a
+# running timestamp in the picture is served for every title; jumping far ahead costs a short delay,
+# like Plex restarting its transcoder.
+HLS_DIR = "/tmp/curatarr-mock-hls"
+HLS_LAST: dict[str, int] = {}
+
+
+def _hls():
+    import os
+    import subprocess
+    if not os.path.exists(f"{HLS_DIR}/index.m3u8"):
+        os.makedirs(HLS_DIR, exist_ok=True)
+        subprocess.run(["ffmpeg", "-y", "-v", "error",
+                        "-f", "lavfi", "-i", "testsrc=size=640x360:rate=24:duration=300:decimals=1",
+                        "-f", "lavfi", "-i", "sine=frequency=330:duration=300",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-keyint_min", "48",
+                        "-c:a", "aac", "-b:a", "96k", "-f", "hls", "-hls_time", "4", "-hls_playlist_type", "vod",
+                        "-hls_segment_filename", f"{HLS_DIR}/%05d.ts", f"{HLS_DIR}/index.m3u8"], check=True)
+    return HLS_DIR
+
+
+@plex.get("/video/:/transcode/universal/decision")
+def tc_decision(path: str, directStream: int = 1, request: Request = None):
+    copy = "copy" if directStream else "transcode"
+    return {"MediaContainer": {"generalDecisionText": "Direct Stream" if directStream else "Transcode",
+            "Metadata": [{"Media": [{"container": "mpegts", "protocol": "hls", "Part": [{"Stream": [
+                {"streamType": 1, "codec": "h264", "decision": copy, "width": 640, "height": 360},
+                {"streamType": 2, "codec": "aac", "decision": "transcode", "channels": 2}]}]}]}]}}
+
+
+@plex.get("/video/:/transcode/universal/start.m3u8")
+def tc_start(session: str):
+    _hls()
+    return Response(f"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=640x360\nsession/{session}/base/index.m3u8\n",
+                    media_type="application/vnd.apple.mpegurl")
+
+
+@plex.get("/video/:/transcode/universal/session/{sid}/base/{name}")
+def tc_segment(sid: str, name: str):
+    import time
+    d = _hls()
+    data = open(f"{d}/{name}", "rb").read()
+    if name.endswith(".m3u8"):
+        return Response(data, media_type="application/vnd.apple.mpegurl")
+    n = int(name.split(".")[0])
+    if abs(n - HLS_LAST.get(sid, -1) - 1) > 2:
+        time.sleep(0.6)     # a seek outside what is transcoded: Plex restarts there
+    HLS_LAST[sid] = n
+    return Response(data, media_type="video/mp2t")
+
+
+@plex.get("/video/:/transcode/universal/ping")
+@plex.get("/video/:/transcode/universal/stop")
+def tc_ping(session: str = ""):
+    return Response(status_code=200)
+
+
 @plex.get("/identity")
 def identity_full():
     return {"MediaContainer": {"version": "1.41.0-mock", "machineIdentifier": "mock-machine"}}

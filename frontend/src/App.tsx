@@ -9,6 +9,8 @@ import Fixes from './pages/Fixes'
 import Automations from './pages/Automations'
 import Calendar from './pages/Calendar'
 import SettingsPage from './pages/Settings'
+import { lazy, Suspense } from 'react'
+const Lab = lazy(() => import('./pages/Lab'))
 import { api } from './lib/api'
 import { useLiveEvents } from './lib/live'
 
@@ -30,6 +32,7 @@ export default function App() {
         <Route path="/calendar" element={<Calendar />} />
         <Route path="/activity" element={<ActivityPage />} />
         <Route path="/settings" element={<SettingsPage />} />
+        <Route path="/lab" element={<Suspense fallback={null}><Lab /></Suspense>} />
       </Routes>
     </Layout>
   )

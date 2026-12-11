@@ -1,0 +1,225 @@
+"""Play a title from Plex in the browser, the way Plex Web does it.
+
+Curatarr asks Plex's universal transcoder for an HLS stream and passes the playlists and
+segments through its own server, so the Plex token never reaches the browser. Plex decides
+per stream whether it can be copied (direct stream) or has to be transcoded, and seeking is
+handled by Plex too: asking for a segment far ahead makes Plex restart the transcode there.
+
+Subtitles are not sent to Plex at all. The browser draws Curatarr's own cues over the video,
+so edits and offsets show at once and Plex's own subtitle timing cannot get in the way.
+"""
+import json
+import time
+import uuid
+from pathlib import Path
+from urllib.parse import urlencode
+
+import httpx
+
+from . import db, events, library
+
+TRANSCODE = "/video/:/transcode/universal"
+SESSION_TTL = 6 * 3600
+CLIENT_ID = "curatarr-player"
+
+# Same product and platform as Plex Web, so Plex picks the profile it uses for browsers.
+CLIENT_HEADERS = {
+    "X-Plex-Client-Identifier": CLIENT_ID,
+    "X-Plex-Product": "Plex Web",
+    "X-Plex-Platform": "Chrome",
+    "X-Plex-Device": "Curatarr",
+    "X-Plex-Device-Name": "Curatarr",
+    "X-Plex-Version": "4.145.0",
+    "Accept": "application/json",
+}
+
+MODES = {
+    # Copy the video when the browser can play it; audio always becomes AAC.
+    "direct": {"directStream": 1, "videoQuality": 100, "maxVideoBitrate": 200000},
+    "1080p": {"directStream": 0, "videoQuality": 100, "videoResolution": "1920x1080", "maxVideoBitrate": 20000},
+    "720p": {"directStream": 0, "videoQuality": 90, "videoResolution": "1280x720", "maxVideoBitrate": 4000},
+}
+
+_sessions: dict[str, dict] = {}
+_http: httpx.AsyncClient | None = None
+
+
+def _client() -> httpx.AsyncClient:
+    global _http
+    if _http is None:
+        _http = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0), follow_redirects=False)
+    return _http
+
+
+def _expire():
+    now = time.time()
+    for sid in [s for s, v in _sessions.items() if now - v["used"] > SESSION_TTL]:
+        _sessions.pop(sid, None)
+
+
+def _profile_extra(hevc: bool) -> str:
+    codecs = "h264,hevc" if hevc else "h264"
+    return (f"add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts"
+            f"&videoCodec={codecs}&audioCodec=aac)"
+            "+add-transcode-target-audio-codec(type=videoProfile&context=streaming&protocol=hls&audioCodec=aac)")
+
+
+def _streams(decision: dict) -> dict:
+    """Summarise Plex's decision: what happens to video and audio, and why."""
+    mc = (decision or {}).get("MediaContainer", {}) or {}
+    out = {"general": mc.get("generalDecisionText"), "direct_play": mc.get("directPlayDecisionText"),
+           "transcode": mc.get("transcodeDecisionText"), "video": None, "audio": None, "container": None}
+    try:
+        media = mc["Metadata"][0]["Media"][0]
+        out["container"] = media.get("container")
+        out["protocol"] = media.get("protocol")
+        for st in media["Part"][0].get("Stream", []):
+            kind = {1: "video", 2: "audio"}.get(st.get("streamType"))
+            if kind and out[kind] is None:
+                out[kind] = {"codec": st.get("codec"), "decision": st.get("decision") or "copy",
+                             "width": st.get("width"), "height": st.get("height"),
+                             "channels": st.get("channels"), "hw": st.get("transcodeHwRequested")}
+    except (KeyError, IndexError, TypeError):
+        pass
+    return out
+
+
+async def start(item_id: int, mode: str = "direct", hevc: bool = False) -> dict:
+    _expire()
+    item = await db.fetchone("SELECT id, kind, title, plex_key FROM item WHERE id=?", (item_id,))
+    if not item or not item.get("plex_key"):
+        raise LookupError("This title is not in Plex")
+    if item["kind"] == "show":
+        raise LookupError("Pick an episode, not the whole series")
+    conn = await library.plex_connection()
+    if not conn:
+        raise LookupError("No Plex server configured")
+    sid = uuid.uuid4().hex
+    params = {
+        "hasMDE": 1, "path": f"/library/metadata/{item['plex_key']}", "mediaIndex": 0, "partIndex": 0,
+        "protocol": "hls", "fastSeek": 1, "directPlay": 0, "directStreamAudio": 1, "copyts": 1,
+        "subtitles": "none", "audioBoost": 100, "location": "lan", "offset": 0,
+        "session": sid, "X-Plex-Session-Identifier": sid,
+        "X-Plex-Client-Profile-Extra": _profile_extra(hevc),
+        **MODES.get(mode, MODES["direct"]),
+    }
+    base = conn["url"].rstrip("/")
+    headers = {**CLIENT_HEADERS, "X-Plex-Token": conn.get("api_key", "")}
+    started = time.monotonic()
+    resp = await _client().get(f"{base}{TRANSCODE}/decision", params=params, headers=headers)
+    decision_ms = int((time.monotonic() - started) * 1000)
+    if resp.status_code >= 400:
+        await events.log("plex", f"Player: Plex refused playback of {item['title']} ({resp.status_code})",
+                         level="error", item_id=item_id, detail={"body": resp.text[:300]})
+        raise RuntimeError(f"Plex answered {resp.status_code}")
+    try:
+        decision = resp.json()
+    except ValueError:
+        decision = {}
+    _sessions[sid] = {"base": base, "headers": headers, "params": params, "item_id": item_id,
+                      "used": time.time()}
+    info = _streams(decision)
+    await events.log("plex", f"Player: started {mode} stream of {item['title']} "
+                     f"(video {((info['video'] or {}).get('decision') or '?')}, "
+                     f"audio {((info['audio'] or {}).get('decision') or '?')})",
+                     item_id=item_id, detail={"decision_ms": decision_ms, **info})
+    duration = await db.fetchone("SELECT MAX(duration) AS d FROM media_file WHERE item_id=?", (item_id,))
+    return {"session": sid, "url": f"/api/player/{sid}/start.m3u8", "decision": info,
+            "decision_ms": decision_ms, "duration": (duration or {}).get("d"), "title": item["title"]}
+
+
+def _rewrite(text: str, sid: str, base: str) -> str:
+    """Playlists normally use relative paths. If Plex ever answers with absolute ones,
+    point them back through Curatarr and drop any token."""
+    prefix = f"{base}{TRANSCODE}/"
+    out = []
+    for line in text.splitlines():
+        if line.startswith(prefix):
+            rest = line[len(prefix):]
+            path, _, query = rest.partition("?")
+            query = "&".join(p for p in query.split("&") if p and not p.lower().startswith("x-plex-token="))
+            line = f"/api/player/{sid}/{path}" + (f"?{query}" if query else "")
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
+async def proxy(sid: str, path: str, query: str):
+    """Fetch a playlist or segment of a known session from Plex. Returns (status, headers, body-or-stream)."""
+    sess = _sessions.get(sid)
+    if not sess:
+        raise LookupError("Unknown or expired player session")
+    if ".." in path or path.startswith("/"):
+        raise LookupError("Bad path")
+    sess["used"] = time.time()
+    if path == "start.m3u8":
+        url = f"{sess['base']}{TRANSCODE}/start.m3u8?{urlencode(sess['params'])}"
+    else:
+        url = f"{sess['base']}{TRANSCODE}/{path}" + (f"?{query}" if query else "")
+    req = _client().build_request("GET", url, headers=sess["headers"])
+    resp = await _client().send(req, stream=True)
+    ctype = resp.headers.get("content-type", "")
+    if path.endswith(".m3u8") or "mpegurl" in ctype:
+        body = await resp.aread()
+        await resp.aclose()
+        text = _rewrite(body.decode("utf-8", "replace"), sid, sess["base"])
+        return resp.status_code, "application/vnd.apple.mpegurl", text.encode()
+    return resp.status_code, ctype or "video/mp2t", resp
+
+
+async def ping(sid: str):
+    sess = _sessions.get(sid)
+    if not sess:
+        raise LookupError("Unknown or expired player session")
+    sess["used"] = time.time()
+    await _client().get(f"{sess['base']}{TRANSCODE}/ping", params={"session": sid}, headers=sess["headers"])
+
+
+async def stop(sid: str):
+    sess = _sessions.pop(sid, None)
+    if not sess:
+        return
+    try:
+        await _client().get(f"{sess['base']}{TRANSCODE}/stop", params={"session": sid}, headers=sess["headers"])
+    except httpx.HTTPError:
+        pass
+
+
+# ---------------------------------------------------------------- subtitles for the overlay
+
+async def subtitle_sources(item_id: int) -> list[dict]:
+    """External subtitle files next to the title's video, as Curatarr last saw them."""
+    rows = await db.fetchall("SELECT id, local_path, sidecars FROM media_file WHERE item_id=? ORDER BY id", (item_id,))
+    out = []
+    for r in rows:
+        for sc in json.loads(r.get("sidecars") or "[]"):
+            if sc.get("format") in ("srt", "ass", "ssa", "vtt") and r.get("local_path"):
+                out.append({"id": f"{r['id']}:{sc['file']}", "file": sc["file"], "language": sc.get("language"),
+                            "forced": sc.get("forced"), "sdh": sc.get("sdh")})
+    return out
+
+
+async def subtitle_cues(item_id: int, source: str) -> list[dict]:
+    import pysubs2
+
+    file_id, _, name = source.partition(":")
+    row = await db.fetchone("SELECT local_path, sidecars FROM media_file WHERE id=? AND item_id=?",
+                            (int(file_id), item_id))
+    known = {sc["file"] for sc in json.loads((row or {}).get("sidecars") or "[]")}
+    if not row or not row.get("local_path") or name not in known:
+        raise LookupError("Subtitle not found")
+    path = Path(row["local_path"]).parent / name
+    raw = path.read_bytes()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("cp1252", "replace")
+    subs = pysubs2.SSAFile.from_string(text)
+    cues = []
+    for ev in subs:
+        if ev.is_comment:
+            continue
+        text = ev.plaintext.strip()
+        if text:
+            cues.append({"s": ev.start / 1000, "e": ev.end / 1000, "t": text})
+    cues.sort(key=lambda c: c["s"])
+    return cues

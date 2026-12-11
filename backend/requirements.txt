@@ -3,3 +3,4 @@ uvicorn[standard]==0.54.0
 httpx==0.29.0
 aiosqlite==0.22.1
 websockets==17.4
+pysubs2==1.9.1
