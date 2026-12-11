@@ -7,6 +7,7 @@ import ActivityPage from './pages/Activity'
 import Unmatched from './pages/Unmatched'
 import Fixes from './pages/Fixes'
 import Automations from './pages/Automations'
+import Calendar from './pages/Calendar'
 import SettingsPage from './pages/Settings'
 import { api } from './lib/api'
 import { useLiveEvents } from './lib/live'
@@ -26,6 +27,7 @@ export default function App() {
         <Route path="/unmatched" element={<Unmatched />} />
         <Route path="/fixes" element={<Fixes />} />
         <Route path="/automations" element={<Automations />} />
+        <Route path="/calendar" element={<Calendar />} />
         <Route path="/activity" element={<ActivityPage />} />
         <Route path="/settings" element={<SettingsPage />} />
       </Routes>

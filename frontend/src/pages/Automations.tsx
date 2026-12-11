@@ -3,27 +3,17 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { HardDrive, Play, Plus, Trash2 } from 'lucide-react'
 import clsx from 'clsx'
 import { api, timeAgo } from '../lib/api'
+import { DAYS, describeSchedule, whenShort, type Automation, type JobType, type Schedule } from '../lib/schedule'
+import { useSearchParams } from 'react-router-dom'
+import { useEffect, useRef } from 'react'
 
-type Schedule = { type: 'interval'; hours: number } | { type: 'daily'; time: string } | { type: 'weekly'; time: string; days: number[] }
-type Automation = { id: number; name: string; job_type: string; schedule: Schedule; enabled: number; last_run?: string; next_run?: string }
-type JobType = { id: string; label: string; description: string; touches_disks: boolean }
-
-const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 const input = 'rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-sm outline-none focus:border-amber-500/60'
-
-function describe(s: Schedule) {
-  if (s.type === 'interval') return `Every ${s.hours} h`
-  if (s.type === 'daily') return `Daily at ${s.time}`
-  return `${s.days.map((d) => DAYS[d]).join(', ')} at ${s.time}`
-}
-
-function when(ts?: string) {
-  if (!ts) return '–'
-  const d = new Date(ts)
-  return d.toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })
-}
+const describe = describeSchedule
+const when = whenShort
 
 export default function Automations() {
+  const [params] = useSearchParams()
+  const editId = Number(params.get('edit')) || null
   const { data } = useQuery({ queryKey: ['automations'], queryFn: () => api<{ automations: Automation[]; job_types: JobType[] }>('/automations') })
   const [adding, setAdding] = useState(false)
   const types = Object.fromEntries((data?.job_types ?? []).map((t) => [t.id, t]))
@@ -41,20 +31,22 @@ export default function Automations() {
       {adding && data && <Editor types={data.job_types} onDone={() => setAdding(false)} />}
 
       <div className="mt-6 space-y-3">
-        {data?.automations.map((a) => <Row key={a.id} a={a} type={types[a.job_type]} types={data.job_types} />)}
+        {data?.automations.map((a) => <Row key={a.id} a={a} type={types[a.job_type]} types={data.job_types} startEditing={a.id === editId} />)}
       </div>
     </div>
   )
 }
 
-function Row({ a, type, types }: { a: Automation; type?: JobType; types: JobType[] }) {
-  const [editing, setEditing] = useState(false)
+function Row({ a, type, types, startEditing }: { a: Automation; type?: JobType; types: JobType[]; startEditing?: boolean }) {
+  const [editing, setEditing] = useState(!!startEditing)
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (startEditing) ref.current?.scrollIntoView({ block: 'center' }) }, [startEditing])
   const toggle = useMutation({ mutationFn: () => api(`/automations/${a.id}`, { method: 'PUT', json: { enabled: !a.enabled } }) })
   const run = useMutation({ mutationFn: () => api(`/automations/${a.id}/run`, { method: 'POST' }) })
   const remove = useMutation({ mutationFn: () => api(`/automations/${a.id}`, { method: 'DELETE' }) })
-  if (editing) return <Editor types={types} existing={a} onDone={() => setEditing(false)} />
+  if (editing) return <div ref={ref}><Editor types={types} existing={a} onDone={() => setEditing(false)} /></div>
   return (
-    <div className={clsx('flex items-center gap-4 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4', !a.enabled && 'opacity-60')}>
+    <div ref={ref} className={clsx('flex items-center gap-4 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4', !a.enabled && 'opacity-60')}>
       <button onClick={() => toggle.mutate()} title={a.enabled ? 'On' : 'Off'}
         className={clsx('relative h-5 w-9 shrink-0 rounded-full transition', a.enabled ? 'bg-amber-500' : 'bg-zinc-700')}>
         <span className={clsx('absolute top-0.5 h-4 w-4 rounded-full bg-white transition', a.enabled ? 'left-4.5' : 'left-0.5')} />

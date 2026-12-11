@@ -6,7 +6,7 @@ need an entry in JOB_TYPES to become schedulable.
 """
 import asyncio
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from . import db, events, jobs
 
@@ -122,7 +122,7 @@ async def run_now(row: dict) -> int:
     jt = _job_types().get(row["job_type"])
     if not jt:
         raise ValueError(f"Unknown job type {row['job_type']}")
-    job_id = await jobs.start(row["job_type"], row["name"], jt["run"])
+    job_id = await jobs.start(row["job_type"], row["name"], jt["run"], automation_id=row["id"])
     now = datetime.now()
     await db.execute("UPDATE automation SET last_run=?, last_job_id=?, next_run=? WHERE id=?",
                      (now.isoformat(timespec="minutes"), job_id,
@@ -144,3 +144,28 @@ async def loop():
         except Exception as exc:  # noqa: BLE001
             await events.log("curatarr", f"Automation scheduler error: {exc}", level="error")
         await asyncio.sleep(60)
+
+
+async def calendar(start: datetime, end: datetime) -> dict:
+    """Planned runs of enabled automations plus jobs that ran, between start and end (local time)."""
+    planned = []
+    for row in await all_rows():
+        if not row["enabled"]:
+            continue
+        t = datetime.fromisoformat(row["next_run"]) if row["next_run"] else next_run(row["schedule"], datetime.now())
+        count = 0
+        while t < end and count < 400:
+            if t >= start:
+                planned.append({"automation_id": row["id"], "at": t.isoformat(timespec="minutes")})
+            t = next_run(row["schedule"], t)
+            count += 1
+    ran = await db.fetchall(
+        "SELECT id, kind, title, status, message, automation_id, item_id, started_at, finished_at, total, done FROM job "
+        "WHERE started_at >= ? AND started_at < ? ORDER BY started_at",
+        (_utc(start), _utc(end)))
+    return {"automations": await all_rows(), "job_types": catalog(), "planned": planned, "ran": ran}
+
+
+def _utc(local: datetime) -> str:
+    """Job timestamps are stored in UTC; calendar ranges arrive in local time."""
+    return local.astimezone().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M")

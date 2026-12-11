@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import clsx from 'clsx'
 import { api, timeAgo, type Activity, type Job } from '../lib/api'
@@ -10,8 +11,10 @@ const LEVELS = ['all', 'warning', 'error'] as const
 
 export default function ActivityPage() {
   const [level, setLevel] = useState<(typeof LEVELS)[number]>('all')
+  const [params] = useSearchParams()
+  const jobFilter = Number(params.get('job')) || null
   const jobs = useQuery({ queryKey: ['jobs'], queryFn: () => api<Job[]>('/jobs') })
-  const log = useQuery({ queryKey: ['activity', null], queryFn: () => api<Activity[]>('/activity?limit=300') })
+  const log = useQuery({ queryKey: ['activity', null, jobFilter], queryFn: () => api<Activity[]>(`/activity?limit=300${jobFilter ? `&job_id=${jobFilter}` : ''}`) })
   const rows = (log.data ?? []).filter((a) => level === 'all' || a.level === level)
   const running = (jobs.data ?? []).filter((j) => j.status === 'running' || j.status === 'paused')
   const finished = (jobs.data ?? []).filter((j) => j.status !== 'running' && j.status !== 'paused').slice(0, 10)
@@ -29,6 +32,9 @@ export default function ActivityPage() {
           </div>
         </div>
         <p className="mt-1 text-sm text-zinc-500">Every request Curatarr makes to Plex, Radarr, Sonarr and the other programs, as it happens.</p>
+        {jobFilter && (
+          <p className="mt-2 text-sm text-amber-300">Showing one job: {(jobs.data ?? []).find((j) => j.id === jobFilter)?.title ?? `#${jobFilter}`} · <Link to="/activity" className="underline">show everything</Link></p>
+        )}
         <div className="mt-4"><ActivityList rows={rows} /></div>
       </section>
       <aside className="space-y-6">

@@ -143,6 +143,7 @@ CREATE TABLE IF NOT EXISTS job (
     done       INTEGER NOT NULL DEFAULT 0,
     message    TEXT,
     item_id    INTEGER,
+    automation_id INTEGER,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     started_at TEXT,
     finished_at TEXT
@@ -185,6 +186,10 @@ async def _migrate(conn):
         await conn.execute("ALTER TABLE media_file ADD COLUMN plex_size INTEGER")
     if "nlink" not in cols:
         await conn.execute("ALTER TABLE media_file ADD COLUMN nlink INTEGER")
+    async with conn.execute("PRAGMA table_info(job)") as cur:
+        job_cols = {r[1] for r in await cur.fetchall()}
+    if "automation_id" not in job_cols:
+        await conn.execute("ALTER TABLE job ADD COLUMN automation_id INTEGER")
     if "fix_note" not in cols:
         await conn.execute("ALTER TABLE media_file ADD COLUMN fix_note TEXT")
 

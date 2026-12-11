@@ -74,13 +74,13 @@ def running(kind: str) -> int | None:
     return _running_kinds.get(kind)
 
 
-async def start(kind: str, title: str, fn, *, item_id=None, exclusive=True) -> int:
+async def start(kind: str, title: str, fn, *, item_id=None, exclusive=True, automation_id=None) -> int:
     """Start fn(job) in the background. With exclusive=True only one job of this kind runs."""
     if exclusive and kind in _running_kinds:
         return _running_kinds[kind]
-    job_id = await db.execute("INSERT INTO job(kind, title, status, item_id, started_at) "
-                              "VALUES (?,?, 'running', ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
-                              (kind, title, item_id))
+    job_id = await db.execute("INSERT INTO job(kind, title, status, item_id, automation_id, started_at) "
+                              "VALUES (?,?, 'running', ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+                              (kind, title, item_id, automation_id))
     job = Job(job_id, kind)
     _jobs[job_id] = job
     if exclusive:

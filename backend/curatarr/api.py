@@ -423,8 +423,11 @@ async def scan_item(item_id: int):
 
 @router.get("/activity")
 async def activity(item_id: int | None = None, before: int | None = None, limit: int = Query(100, le=500),
-                   source: str | None = None, level: str | None = None):
+                   source: str | None = None, level: str | None = None, job_id: int | None = None):
     where, params = [], []
+    if job_id is not None:
+        where.append("job_id=?")
+        params.append(job_id)
     if item_id is not None:
         child_ids = [r["id"] for r in await db.fetchall("SELECT id FROM item WHERE parent_id=?", (item_id,))]
         ids = [item_id, *child_ids]
@@ -687,3 +690,17 @@ async def run_automation(aid: int):
     if not row:
         raise HTTPException(404, "Automation not found")
     return {"job_id": await automations.run_now(row)}
+
+
+
+@router.get("/calendar")
+async def calendar(start: str, end: str):
+    from datetime import datetime
+    from . import automations
+    try:
+        s, e = datetime.fromisoformat(start), datetime.fromisoformat(end)
+    except ValueError as exc:
+        raise HTTPException(422, "start and end must be ISO dates") from exc
+    if (e - s).days > 62:
+        raise HTTPException(422, "range too long")
+    return await automations.calendar(s, e)

@@ -68,6 +68,7 @@ export function useLiveEvents() {
 }
 
 function onJob(qc: QueryClient, job: Job) {
+  if (!qc.getQueryData<Job[]>(['jobs'])?.some((j) => j.id === job.id)) qc.invalidateQueries({ queryKey: ['automations', 'calendar'] })
   qc.setQueryData<Job[]>(['jobs'], (old) => {
     if (!old) return old
     const rest = old.filter((j) => j.id !== job.id)
@@ -83,6 +84,7 @@ function onActivity(qc: QueryClient, a: Activity) {
   for (const [key, data] of qc.getQueriesData<Activity[]>({ queryKey: ['activity'] })) {
     if (!data) continue
     const scope = key[1] as number | undefined
+    if (key[2]) { if (a.job_id === key[2]) qc.setQueryData(key, [a, ...data].slice(0, 300)); continue }
     if (scope !== undefined && scope !== null && a.item_id !== scope) {
       // Could belong to an episode of this show; let the server decide.
       if (a.item_id) qc.invalidateQueries({ queryKey: key })
