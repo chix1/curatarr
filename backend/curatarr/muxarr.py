@@ -112,3 +112,52 @@ async def queue_all(job: jobs.Job):
     msg = f"Muxarr queued {(res or {}).get('queued', 0)} files, skipped {(res or {}).get('skipped', 0)}"
     await job.log("muxarr", msg, level="success")
     return msg
+
+
+async def pick_up_processed(job: jobs.Job):
+    """Files Muxarr changed since the last check: read them again and let Plex know.
+
+    Muxarr rewrites files without telling Plex, so Plex keeps showing tracks that are gone.
+    The first run goes through Muxarr's whole history; after that only new conversions.
+    """
+    if not await library.connections("muxarr"):
+        return "Muxarr isn't connected – nothing to do"
+    client = await _client()
+    last = int(await db.get_setting("muxarr_last_conversion") or 0)
+    newest, done, page = last, [], 1
+    while True:
+        await job.checkpoint()
+        data = await client.conversions(page=page)
+        items = (data or {}).get("items", [])
+        for c in items:
+            if (c.get("id") or 0) <= last:
+                items = []
+                break
+            newest = max(newest, c.get("id") or 0)
+            if (c.get("state") or "").lower() == "completed":
+                done.append(c)
+        if not items or page >= (data or {}).get("totalPages", 1):
+            break
+        page += 1
+    if not done:
+        await db.set_setting("muxarr_last_conversion", newest)
+        return "No new Muxarr conversions"
+    by_name = {}
+    for r in await db.fetchall("SELECT * FROM media_file"):
+        by_name.setdefault(Path(r["plex_path"]).name, []).append(r)
+    rows = [r for c in done for r in by_name.get(Path(c.get("filePath") or "").name, [])]
+    await job.set_total(len(rows))
+    await job.log("muxarr", f"{len(done)} files processed by Muxarr{' (first run: whole history)' if not last else ''}; "
+                  f"{len(rows)} found in the library – reading them again")
+    mappings = await db.get_setting("path_mappings")
+    for r in rows:
+        await scanner.probe_file(r, mappings, force=True, job_id=job.id)
+        await db.commit()
+        await job.advance(message=Path(r["plex_path"]).name)
+    # Whatever Plex showed before, these files changed: have Plex analyze them.
+    from . import fixes
+    scanner.plex_stale.difference_update({r["item_id"] for r in rows})
+    await fixes.tell_plex({r["item_id"] for r in rows}, job.id)
+    await db.set_setting("muxarr_last_conversion", newest)
+    events.library_changed()
+    return f"Read {len(rows)} files changed by Muxarr and asked Plex to analyze them"

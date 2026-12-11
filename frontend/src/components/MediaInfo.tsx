@@ -65,10 +65,12 @@ export default function MediaInfo({ file, languages, itemId }: { file: any; lang
     <div className="mb-10 space-y-4">
       <div className="flex flex-wrap items-center gap-3 text-sm">
         <span className="break-all font-mono text-zinc-300">{file.plex_path}</span>
-        <span className="text-xs text-zinc-500">info from {file.source === 'plex' ? 'Plex' : 'ffprobe'}{file.probed_at ? ` · ${file.probed_at}` : ''}</span>
+        {file.source === 'ffprobe'
+          ? <span className="text-xs text-emerald-400/80">Verified against the file{file.verified_at ? ` · ${file.verified_at}` : ''}</span>
+          : <span className="text-xs text-amber-300/80" title="Plex's copy can be outdated, e.g. after Muxarr changed the file">From Plex · not verified against the file</span>}
         <button onClick={() => verify.mutate()} title="Read the file itself with ffprobe"
           className="ml-auto inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-zinc-100">
-          <RefreshCcw size={12} className={clsx(verify.isPending && 'animate-spin')} />Read file
+          <RefreshCcw size={12} className={clsx(verify.isPending && 'animate-spin')} />{file.source === 'ffprobe' ? 'Read file again' : 'Verify against file'}
         </button>
       </div>
 

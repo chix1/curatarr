@@ -38,9 +38,11 @@ Curatarr's settings.
 
 - **Plex is the library.** Movies, series and episodes are imported from Plex with their TMDB, IMDb and
   TVDB ids. Radarr movies are linked by TMDB id, Sonarr series by TVDB id.
-- **Disks stay asleep.** Track info (codec, bit depth, colour, Dolby Vision, audio and subtitle tracks,
-  external subtitles) is read from Plex, which has already analysed every file: 50 titles per request, no
-  disk access. ffprobe reads a file only when Plex hasn't analysed it, to verify a change, or on request.
+- **Plex is the fast copy, the file is the truth.** Track info is first taken from Plex (50 titles per
+  request, no disk access). Plex can be outdated – for example after Muxarr rewrote a file – so:
+  files Muxarr processed are picked up and read again; a nightly batch verifies the files checked longest
+  ago against the disk; info read from a file is never replaced by Plex's copy; and whenever Plex turns
+  out to be outdated, Curatarr asks it to analyze the title. Media info shows which source you're looking at.
 - **One naming standard.** Names follow Radarr/Sonarr media info and the TRaSH Guides: dynamic range
   DV / DV HDR10 / DV HLG / DV SDR / HDR10 / HDR10+ / HLG / PQ / SDR; audio TrueHD Atmos, DTS-X, DTS-HD MA,
   DD+ Atmos, DD+, DD, AAC, FLAC …; video codec (AVC, HEVC, AV1) kept apart from the encoder (x264, x265).

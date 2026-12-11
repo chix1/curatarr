@@ -46,6 +46,12 @@ def _job_types():
         "muxarr_queue": {"label": "Muxarr: process everything that needs work", "touches_disks": True,
                          "description": "Ask Muxarr to queue every file that needs track or metadata work.",
                          "run": muxarr.queue_all},
+        "muxarr_pickup": {"label": "Muxarr: pick up processed files", "touches_disks": True,
+                          "description": "Read files Muxarr changed since the last check and have Plex analyze them. Only those files are read.",
+                          "run": muxarr.pick_up_processed},
+        "verify_batch": {"label": "Verify a batch against the files", "touches_disks": True,
+                         "description": "Check the files verified longest ago (or never) against the disk; Plex is told when its info was outdated.",
+                         "run": scanner.verify_batch},
         "verify": {"label": "Verify all files", "touches_disks": True,
                    "description": "Check every file and folder on disk. Wakes all disks.",
                    "run": lambda job: scanner.scan(job, mode="verify", retry_missing=True)},
@@ -62,6 +68,8 @@ DEFAULTS = [
     ("Check hard links", "hardlinks", {"type": "daily", "time": "04:00"}, 1),
     ("Set colour info", "fix_color", {"type": "daily", "time": "05:00"}, 0),
     ("Verify all files", "verify", {"type": "weekly", "days": [6], "time": "03:00"}, 0),
+    ("Verify a batch against the files", "verify_batch", {"type": "daily", "time": "02:30"}, 1),
+    ("Muxarr: pick up processed files", "muxarr_pickup", {"type": "interval", "hours": 1}, 1),
 ]
 
 
@@ -111,6 +119,21 @@ async def setup():
                 sched = {"type": "interval", "hours": hours}
             await db.execute("INSERT INTO automation(name, job_type, schedule, enabled, next_run) VALUES (?,?,?,?,?)",
                              (name, jt, json.dumps(sched), enabled, next_run(sched, now).isoformat(timespec="minutes")))
+    await add_missing_defaults()
+
+
+async def add_missing_defaults():
+    """New default automations in later versions are added to existing installs once."""
+    have = {r["job_type"] for r in await db.fetchall("SELECT job_type FROM automation")}
+    seeded = set(await db.get_setting("automation_defaults_seen") or [])
+    if not seeded and have:
+        seeded = {"sync", "hardlinks", "fix_color", "verify"}   # the defaults versions before 0.7 shipped
+    now = datetime.now()
+    for name, jt, sched, enabled in DEFAULTS:
+        if jt not in have and jt not in seeded:
+            await db.execute("INSERT INTO automation(name, job_type, schedule, enabled, next_run) VALUES (?,?,?,?,?)",
+                             (name, jt, json.dumps(sched), enabled, next_run(sched, now).isoformat(timespec="minutes")))
+    await db.set_setting("automation_defaults_seen", [d[1] for d in DEFAULTS])
 
 
 async def all_rows():

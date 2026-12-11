@@ -196,9 +196,13 @@ class MuxarrClient(ServiceClient):
     async def queue_all(self, filter_="any", **log):
         return await self.request("POST", "/api/queue", params={"filter": filter_}, log=True, **log)
 
-    async def conversions(self, file_path=None):
-        params = {"filePath": file_path} if file_path else None
-        return await self.get("/api/conversions", params=params)
+    async def conversions(self, file_path=None, page=None):
+        params = {}
+        if file_path:
+            params["filePath"] = file_path
+        if page:
+            params["page"] = page
+        return await self.get("/api/conversions", params=params or None)
 
 
 CLIENTS = {

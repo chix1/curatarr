@@ -175,10 +175,15 @@ function LibrarySettings() {
             </div>
           </div>
         </div>
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-4 sm:grid-cols-3">
           <label className="text-sm">
             <span className="font-medium text-zinc-300">Subtitle languages</span>
             <input className={clsx(input, 'mt-2')} value={langs} onChange={(e) => setLangs(e.target.value)} placeholder="sv, en" />
+          </label>
+          <label className="text-sm">
+            <span className="font-medium text-zinc-300">Files per verify batch</span>
+            <input type="number" min={10} max={5000} step={10} className={clsx(input, 'mt-2')} value={form.verify_batch_size}
+              onChange={(e) => set({ verify_batch_size: Number(e.target.value) })} />
           </label>
           <label className="text-sm">
             <span className="font-medium text-zinc-300">Parallel file scans</span>

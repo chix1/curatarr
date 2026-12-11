@@ -54,6 +54,7 @@ export type Settings = {
   subtitle_languages: string[]
   sync_interval_hours: number
   scan_workers: number
+  verify_batch_size: number
 }
 
 export type Stats = { movies: number; shows: number; episodes: number; files: number; scanned: number; unreachable: number; missing_subs: number; av1: number; bytes: number }

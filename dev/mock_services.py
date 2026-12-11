@@ -380,7 +380,8 @@ def sonarr_series():
 
 
 muxarr = FastAPI()
-MUX = {"conversions": []}
+MUX = {"conversions": [{"id": 1, "name": "Arrival", "state": "Completed", "progress": 100, "sizeDifference": 0,
+                         "filePath": "/media/movies/Arrival (2016)/Arrival (2016).mkv"}]}
 
 
 @muxarr.get("/api/stats")
@@ -392,14 +393,14 @@ def mux_stats():
 async def mux_webhook(request: Request):
     body = await request.json()
     path = (body.get("movieFile") or body.get("episodeFile") or {}).get("path")
-    MUX["conversions"].insert(0, {"id": len(MUX["conversions"]) + 1, "name": path, "state": "Completed", "progress": 100,
+    MUX["conversions"].insert(0, {"id": max([c["id"] for c in MUX["conversions"]] or [0]) + 1, "name": path, "state": "Completed", "progress": 100,
                                   "sizeDifference": 1000, "filePath": "/media" + (path or "")})
     return {"ok": True}
 
 
 @muxarr.get("/api/conversions")
-def mux_conversions(filePath: str | None = None):
-    items = [c for c in MUX["conversions"] if not filePath or c["filePath"] == filePath]
+def mux_conversions(filePath: str | None = None, page: int = 1):
+    items = sorted([c for c in MUX["conversions"] if not filePath or c["filePath"] == filePath], key=lambda c: -c["id"])
     return {"page": 1, "pageSize": 25, "totalItems": len(items), "totalPages": 1, "items": items[:25]}
 
 

@@ -178,18 +178,47 @@ async def probe_file(row: dict, mappings, *, force=False, job_id=None) -> str:
     return "probed"
 
 
+# Items whose Plex info turned out to differ from the file; Plex is asked to analyze them.
+plex_stale: set[int] = set()
+
+
+def _signature(audio, subtitles):
+    return (sorted((a.get("language") or "", a.get("codec") or "") for a in audio or []),
+            sorted((s.get("language") or "", bool(s.get("forced"))) for s in subtitles or []))
+
+
 async def store(file_id, *, local, size, mtime, container, duration, video, audio, subtitles, sidecars, nlink, source):
     """Write track info and the derived columns used for filtering. Caller commits."""
+    if source == "ffprobe":
+        old = await db.fetchone("SELECT item_id, source, audio, subtitles FROM media_file WHERE id=?", (file_id,))
+        if old and old["source"] == "plex" and _signature(json.loads(old["audio"] or "[]"), json.loads(old["subtitles"] or "[]")) \
+                != _signature(audio, subtitles):
+            plex_stale.add(old["item_id"])
     standards.normalise(video, audio, subtitles, sidecars)
     d = standards.derived_columns(video, audio, subtitles, sidecars)
     await db.execute_nocommit(
         "UPDATE media_file SET local_path=coalesce(?, local_path), size=coalesce(?, size), mtime=coalesce(?, mtime), "
         "container=?, duration=?, video=?, audio=?, subtitles=?, sidecars=?, sub_langs=?, nlink=coalesce(?, nlink), "
         "source=?, video_codec=?, resolution=?, dynamic_range=?, audio_best=?, audio_langs=?, sub_all_langs=?, "
-        "probe_status='ok', probe_error=NULL, probed_at=datetime('now') WHERE id=?",
+        "probe_status='ok', probe_error=NULL, probed_at=datetime('now'), "
+        "verified_at=CASE WHEN ?='ffprobe' THEN datetime('now') ELSE verified_at END WHERE id=?",
         (local, size, mtime, container, duration, json.dumps(video), json.dumps(audio), json.dumps(subtitles),
          json.dumps(sidecars), _langs_col(subtitles, sidecars), nlink, source, d["video_codec"], d["resolution"],
-         d["dynamic_range"], d["audio_best"], d["audio_langs"], d["sub_all_langs"], file_id))
+         d["dynamic_range"], d["audio_best"], d["audio_langs"], d["sub_all_langs"], source, file_id))
+
+
+async def tell_plex_about_stale(job=None):
+    """Plex had outdated track info for these items: ask it to analyze them again."""
+    if not plex_stale:
+        return 0
+    from . import fixes
+    items = set(plex_stale)
+    plex_stale.clear()
+    if job:
+        await job.log("plex", f"Plex had outdated track info for {len(items)} title{'s' if len(items) != 1 else ''}; asking it to analyze them",
+                      level="warning")
+    await fixes.tell_plex(items, job.id if job else None)
+    return len(items)
 
 
 def _langs_col(subtitles, sidecars):
@@ -273,6 +302,7 @@ async def scan(job: jobs.Job, *, item_ids=None, mode="pending", retry_missing=Fa
     summary = (f"{'Verify' if mode == 'verify' else 'Full read' if force else 'Scan'} finished: {counts['probed']} read with ffprobe, {counts['unchanged']} unchanged, "
                f"{counts['missing']} not reachable, {counts['error']} failed")
     await job.log("ffprobe", summary, level="warning" if counts["missing"] or counts["error"] else "success")
+    await tell_plex_about_stale(job)
     if counts["missing"] > len(rows) // 2 and not item_ids:
         await job.log("curatarr", "Some files are not reachable inside the container. Add a path mapping under "
                       "Settings → Library so Plex paths point at your /media mount.", level="warning")
@@ -299,4 +329,28 @@ async def recheck_hardlinks(job: jobs.Job):
     events.library_changed()
     msg = f"Hard links checked: {freed} of {len(rows)} files are no longer shared with the torrent client"
     await job.log("curatarr", msg, level="success")
+    return msg
+
+
+async def verify_batch(job: jobs.Job):
+    """Check a batch of files against the disk, oldest-verified first, so the whole library gets
+    verified over time without waking every disk at once. Unchanged, already verified files are only stat'ed."""
+    size = int(await db.get_setting("verify_batch_size") or 300)
+    mappings = await db.get_setting("path_mappings")
+    rows = await db.fetchall("SELECT * FROM media_file WHERE probe_status='ok' "
+                             "ORDER BY verified_at IS NOT NULL, verified_at ASC, id LIMIT ?", (size,))
+    await job.set_total(len(rows))
+    counts = {"probed": 0, "unchanged": 0, "missing": 0, "error": 0}
+    for r in rows:
+        counts[await probe_file(r, mappings, job_id=job.id)] += 1
+        if counts["probed"] % 20 == 0:
+            await db.commit()
+        await job.advance(message=Path(r["plex_path"]).name)
+    await db.commit()
+    stale = await tell_plex_about_stale(job)
+    left = (await db.fetchone("SELECT count(*) AS n FROM media_file WHERE probe_status='ok' AND verified_at IS NULL"))["n"]
+    events.library_changed()
+    msg = (f"Verified {len(rows)} files: {counts['probed']} read, {counts['unchanged']} unchanged"
+           + (f", Plex was outdated for {stale}" if stale else "") + f"; {left} never verified yet")
+    await job.log("ffprobe", msg, level="success")
     return msg

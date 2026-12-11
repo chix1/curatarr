@@ -159,6 +159,7 @@ DEFAULT_SETTINGS = {
     "sync_interval_hours": 6,
     "scan_workers": 2,
     "plex_excluded_sections": [],      # Plex library keys left out of curation
+    "verify_batch_size": 300,          # files checked against the disk per "Verify a batch" run
 }
 
 _db: aiosqlite.Connection | None = None
@@ -202,7 +203,7 @@ async def _migrate(conn):
         await conn.execute("ALTER TABLE job ADD COLUMN automation_id INTEGER")
     if "fix_note" not in cols:
         await conn.execute("ALTER TABLE media_file ADD COLUMN fix_note TEXT")
-    for col, decl in (("source", "TEXT"), ("video_codec", "TEXT"), ("resolution", "TEXT"), ("dynamic_range", "TEXT"),
+    for col, decl in (("verified_at", "TEXT"), ("source", "TEXT"), ("video_codec", "TEXT"), ("resolution", "TEXT"), ("dynamic_range", "TEXT"),
                       ("audio_best", "TEXT"), ("audio_langs", "TEXT NOT NULL DEFAULT ','"),
                       ("sub_all_langs", "TEXT NOT NULL DEFAULT ','")):
         if col not in cols:

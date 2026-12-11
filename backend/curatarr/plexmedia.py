@@ -77,6 +77,8 @@ def parse_part(media: dict, part: dict) -> dict | None:
 async def fill(rows: list[dict], job: jobs.Job | None = None) -> set[int]:
     """Fill media_file rows from Plex. Returns the ids that were filled; the rest need ffprobe."""
     conn = await library.plex_connection()
+    # Info read from the file itself is never replaced by Plex's (possibly outdated) copy.
+    rows = [r for r in rows if r.get("source") != "ffprobe"]
     if not conn or not rows:
         return set()
     plex = client_for(conn)
