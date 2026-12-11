@@ -906,12 +906,30 @@ async def subtitles_overview():
 
 
 @router.get("/subtitles")
-async def subtitles_list(grade: str | None = None, issue: str | None = None, language: str | None = None,
-                         q: str | None = None, sort: str = "score", auto: bool = False, limit: int = 100, offset: int = 0):
+async def subtitles_list(band: str | None = None, issue: str | None = None, language: str | None = None,
+                         q: str | None = None, sort: str = "score", auto: bool = False, approved: bool | None = None,
+                         limit: int = 100, offset: int = 0):
     from . import subtitles
-    grades = [g for g in (grade or "").upper() if g in "ABCDF"] or None
-    return await subtitles.listing(grade=grades, issue=issue, language=language, q=q, sort=sort, auto=auto,
-                                   limit=min(500, limit), offset=offset)
+    bands = [b for b in (band or "").split(",") if b] or None
+    return await subtitles.listing(bands=bands, issue=issue, language=language, q=q, sort=sort, auto=auto,
+                                   approved=approved, limit=min(500, limit), offset=offset)
+
+
+@router.post("/subtitles/{sub_id}/approve")
+async def subtitle_approve(sub_id: int, body: dict = Body(default={})):
+    from . import bazarr, subtitles
+    res = await _guarded(subtitles.approve(sub_id, body.get("approved", True)))
+    if body.get("approved", True):
+        res["lock"] = await bazarr.lock_after_approval(sub_id)
+    return res
+
+
+@router.post("/items/{item_id}/subtitles/embedded")
+async def item_subtitles_embedded(item_id: int):
+    from . import subtitles
+    return {"job_id": await jobs.start("subtitles_embedded", "Read embedded subtitles",
+                                       lambda job: subtitles.read_embedded_job(job, item_id=item_id),
+                                       item_id=item_id, exclusive=False)}
 
 
 @router.post("/subtitles/analyse")
@@ -932,3 +950,49 @@ async def item_subtitles_analyse(item_id: int):
     from . import subtitles
     return {"job_id": await jobs.start("subtitles", "Analyse subtitles", lambda job: subtitles.analyse(job, item_id=item_id),
                                        item_id=item_id, exclusive=False)}
+
+
+# ---------------------------------------------------------------- Bazarr per title
+
+async def _bazarr(coro):
+    from .clients.base import ServiceError
+    try:
+        return await _guarded(coro)
+    except ServiceError as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@router.get("/items/{item_id}/bazarr")
+async def item_bazarr(item_id: int):
+    from . import bazarr
+    return await _bazarr(bazarr.status(item_id))
+
+
+@router.post("/items/{item_id}/bazarr/lock")
+async def item_bazarr_lock(item_id: int, body: dict = Body(default={})):
+    from . import bazarr
+    if body.get("locked", True):
+        return await _bazarr(bazarr.lock(item_id, reason="locked by hand"))
+    return await _bazarr(bazarr.unlock(item_id))
+
+
+@router.post("/items/{item_id}/bazarr/search")
+async def item_bazarr_search(item_id: int, body: dict = Body()):
+    from . import bazarr
+    if not body.get("language"):
+        raise HTTPException(422, "language required")
+    return await _bazarr(bazarr.auto_search(item_id, body["language"], hi=bool(body.get("hi")), forced=bool(body.get("forced"))))
+
+
+@router.get("/items/{item_id}/bazarr/manual")
+async def item_bazarr_manual(item_id: int):
+    from . import bazarr
+    return await _bazarr(bazarr.manual_search(item_id))
+
+
+@router.post("/items/{item_id}/bazarr/manual")
+async def item_bazarr_manual_download(item_id: int, body: dict = Body()):
+    from . import bazarr
+    if not body.get("provider") or not body.get("subtitle"):
+        raise HTTPException(422, "provider and subtitle required")
+    return await _bazarr(bazarr.manual_download(item_id, body))

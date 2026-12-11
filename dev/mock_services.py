@@ -498,8 +498,127 @@ def mux_queue(filter: str = "any"):
     return {"queued": 3, "skipped": 1}
 
 
+# ---- Bazarr: just enough to test status, locks (language profile), searches and downloads.
+bazarr = FastAPI()
+BZ = {"profiles": [{"profileId": 1, "name": "Swedish + English", "items": [{"language": "sv", "forced": "False", "hi": "False"},
+                                                                       {"language": "en", "forced": "False", "hi": "False"}]}],
+      "movies": {}, "series": {}, "history": {}}
+
+
+def _bz_movie(rid: int) -> dict:
+    return BZ["movies"].setdefault(rid, {"radarrId": rid, "title": f"Movie {rid}", "profileId": 1,
+                                         "subtitles": [{"code2": "sv", "path": f"/movies/{rid}.sv.srt", "forced": False, "hi": False}],
+                                         "missing_subtitles": [{"code2": "en", "forced": False, "hi": False}]})
+
+
+def _bz_form(request_form, request_query):
+    out = dict(request_query)
+    out.update({k: v for k, v in request_form.items()})
+    return out
+
+
+@bazarr.get("/api/system/status")
+def bz_status():
+    return {"data": {"bazarr_version": "1.5.0-mock"}}
+
+
+@bazarr.get("/api/system/languages/profiles")
+def bz_profiles():
+    return BZ["profiles"]
+
+
+@bazarr.get("/api/movies")
+def bz_movies(request: Request):
+    ids = [int(x) for x in request.query_params.getlist("radarrid[]")]
+    return {"data": [_bz_movie(i) for i in ids], "total": len(ids)}
+
+
+@bazarr.post("/api/movies")
+async def bz_movies_profile(request: Request):
+    form = _bz_form(await request.form(), request.query_params)
+    m = _bz_movie(int(form["radarrid"]))
+    m["profileId"] = None if form["profileid"] in ("none", "", "None") else int(form["profileid"])
+    m["missing_subtitles"] = [] if m["profileId"] is None else [{"code2": "en", "forced": False, "hi": False}]
+    return Response(status_code=204)
+
+
+@bazarr.get("/api/series")
+def bz_series(request: Request):
+    ids = [int(x) for x in request.query_params.getlist("seriesid[]")]
+    return {"data": [BZ["series"].setdefault(i, {"sonarrSeriesId": i, "profileId": 1, "missing_subtitles": [], "subtitles": []}) for i in ids]}
+
+
+@bazarr.post("/api/series")
+async def bz_series_profile(request: Request):
+    form = _bz_form(await request.form(), request.query_params)
+    sr = BZ["series"].setdefault(int(form["seriesid"]), {"sonarrSeriesId": int(form["seriesid"]), "profileId": 1})
+    sr["profileId"] = None if form["profileid"] in ("none", "", "None") else int(form["profileid"])
+    return Response(status_code=204)
+
+
+@bazarr.get("/api/episodes")
+def bz_episodes(request: Request):
+    ids = [int(x) for x in request.query_params.getlist("episodeid[]")]
+    return {"data": [{"sonarrEpisodeId": i, "subtitles": [{"code2": "sv", "path": f"/tv/{i}.sv.srt"}], "missing_subtitles": []} for i in ids]}
+
+
+def _bz_hist(key):
+    return BZ["history"].setdefault(key, [{"action": 1, "timestamp": "2026-11-02 21:14", "language": {"code2": "sv"},
+                                           "provider": "opensubtitlescom", "score": "92.5%", "upgradable": True,
+                                           "description": "Swedish subtitles downloaded from opensubtitlescom with a score of 92.5%.",
+                                           "matches": ["title", "year", "source"], "dont_matches": ["release_group"]}])
+
+
+@bazarr.get("/api/movies/history")
+def bz_movie_history(radarrid: int, length: int = -1):
+    h = _bz_hist(("m", radarrid))
+    return {"data": h[:length] if length > 0 else h, "total": len(h)}
+
+
+@bazarr.get("/api/episodes/history")
+def bz_episode_history(episodeid: int, length: int = -1):
+    h = _bz_hist(("e", episodeid))
+    return {"data": h[:length] if length > 0 else h, "total": len(h)}
+
+
+@bazarr.patch("/api/movies/subtitles")
+@bazarr.patch("/api/episodes/subtitles")
+async def bz_download_language(request: Request):
+    form = _bz_form(await request.form(), request.query_params)
+    key = ("m", int(form["radarrid"])) if "radarrid" in form else ("e", int(form["episodeid"]))
+    if form["language"] == "sv":        # pretend a better Swedish subtitle exists, nothing for other languages
+        _bz_hist(key).insert(0, {"action": 4, "timestamp": "2026-12-11 23:30", "language": {"code2": "sv"},
+                                 "provider": "podnapisi", "score": "96.0%", "upgradable": False,
+                                 "description": "Swedish subtitles upgraded", "matches": [], "dont_matches": []})
+    return Response(status_code=204)
+
+
+@bazarr.get("/api/providers/movies")
+@bazarr.get("/api/providers/episodes")
+def bz_manual(radarrid: int | None = None, episodeid: int | None = None):
+    return {"data": [
+        {"provider": "opensubtitlescom", "language": "sv", "score": 96, "orig_score": 115, "hearing_impaired": "False",
+         "forced": "False", "release_info": ["Movie.2016.2160p.UHD.BluRay.x265-GRP"], "matches": ["title", "year", "source", "release_group"],
+         "dont_matches": [], "uploader": "someone", "url": "https://example.invalid/1", "original_format": "False", "subtitle": "pickled-1"},
+        {"provider": "podnapisi", "language": "sv", "score": 71, "orig_score": 85, "hearing_impaired": "True",
+         "forced": "False", "release_info": ["Movie.2016.1080p.WEB-DL"], "matches": ["title", "year"],
+         "dont_matches": ["source", "resolution", "release_group"], "uploader": None, "url": None, "original_format": "False", "subtitle": "pickled-2"}]}
+
+
+@bazarr.post("/api/providers/movies")
+@bazarr.post("/api/providers/episodes")
+async def bz_manual_download(request: Request):
+    form = _bz_form(await request.form(), request.query_params)
+    key = ("m", int(form["radarrid"])) if "radarrid" in form else ("e", int(form["episodeid"]))
+    _bz_hist(key).insert(0, {"action": 3, "timestamp": "2026-12-11 23:31", "language": {"code2": "sv"},
+                             "provider": form["provider"], "score": "", "upgradable": False,
+                             "description": "Manually downloaded", "matches": [], "dont_matches": []})
+    return Response(status_code=204)
+
+
 if __name__ == "__main__":
     import threading
     threading.Thread(target=lambda: uvicorn.run(muxarr, port=8183, log_level="warning"), daemon=True).start()
     threading.Thread(target=lambda: uvicorn.run(arr, port=7878, log_level="warning"), daemon=True).start()
+    threading.Thread(target=lambda: uvicorn.run(bazarr, port=6767, log_level="warning"), daemon=True).start()
     uvicorn.run(plex, port=32400, log_level="warning")

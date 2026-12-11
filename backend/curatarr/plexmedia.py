@@ -74,11 +74,15 @@ def parse_part(media: dict, part: dict) -> dict | None:
             "video": video, "audio": audio, "subtitles": subs, "sidecars": sidecars}
 
 
-async def fill(rows: list[dict], job: jobs.Job | None = None) -> set[int]:
-    """Fill media_file rows from Plex. Returns the ids that were filled; the rest need ffprobe."""
+async def fill(rows: list[dict], job: jobs.Job | None = None, *, fresh: bool = False) -> set[int]:
+    """Fill media_file rows from Plex. Returns the ids that were filled; the rest need ffprobe.
+
+    Normally info read from the file itself is not replaced by Plex's copy, which can be older.
+    With fresh=True (Plex just told us it processed the item) Plex's info is the newest there is
+    and replaces whatever was stored."""
     conn = await library.plex_connection()
-    # Info read from the file itself is never replaced by Plex's (possibly outdated) copy.
-    rows = [r for r in rows if r.get("source") != "ffprobe"]
+    if not fresh:
+        rows = [r for r in rows if r.get("source") != "ffprobe"]
     if not conn or not rows:
         return set()
     plex = client_for(conn)

@@ -1,117 +1,297 @@
+import { Fragment, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import clsx from 'clsx'
-import { Play, RefreshCcw } from 'lucide-react'
+import { Check, Download, HardDrive, Lock, Play, RefreshCcw, Search, Unlock } from 'lucide-react'
 import { api } from '../lib/api'
-import { ISSUE_ORDER, fmtTime, issueText, type SubOverview, type SubTrack } from '../lib/subs'
-import { GradeBadge } from './SubtitleGrade'
+import { ISSUE_ORDER, fmtTime, issueText, type BazarrResult, type BazarrStatus, type SubOverview, type SubTrack } from '../lib/subs'
+import { Badge } from './Badges'
+import { ScorePill } from './SubtitleGrade'
 
-const sevTone: Record<string, string> = {
-  high: 'text-red-300', medium: 'text-amber-300', low: 'text-zinc-300', info: 'text-zinc-400',
-}
+const sevTone: Record<string, string> = { high: 'text-red-300', medium: 'text-amber-300', low: 'text-zinc-300', info: 'text-zinc-400' }
+const tick = (b?: boolean) => (b ? <Check size={14} className="text-emerald-400" /> : null)
 
-export default function SubtitleTracks({ itemId }: { itemId: number }) {
+export default function SubtitleTracks({ itemId, kind, languages, subLangs }:
+  { itemId: number; kind: string; languages: string[]; subLangs?: string[] | string }) {
+  const qc = useQueryClient()
   const tracks = useQuery({ queryKey: ['item-subs', itemId], queryFn: () => api<SubTrack[]>(`/items/${itemId}/subtitles`) })
   const ov = useQuery({ queryKey: ['subs-overview'], queryFn: () => api<SubOverview>('/subtitles/overview') })
-  const again = useMutation({ mutationFn: () => api<{ job_id: number }>(`/items/${itemId}/subtitles/analyse`, { method: 'POST' }) })
   const last = useQuery({
     queryKey: ['subs-activity', itemId],
-    queryFn: () => api<{ message: string; ts?: string; created_at?: string; level?: string }[]>(`/activity?item_id=${itemId}&source=subtitles&limit=1`),
+    queryFn: () => api<{ message: string }[]>(`/activity?item_id=${itemId}&source=subtitles&limit=1`),
   })
   const jobsQ = useQuery({ queryKey: ['jobs'], queryFn: () => api<{ id: number; status: string }[]>('/jobs') })
-  const jobList = jobsQ.data ?? []
-  const running = again.isPending || (!!again.data && jobList.some((j) => j.id === again.data!.job_id && ['queued', 'running', 'paused'].includes(j.status)))
+  const isRunning = (id?: number) => !!id && (jobsQ.data ?? []).some((j) => j.id === id && ['queued', 'running', 'paused'].includes(j.status))
+  const again = useMutation({ mutationFn: () => api<{ job_id: number }>(`/items/${itemId}/subtitles/analyse`, { method: 'POST' }) })
+  const embedded = useMutation({ mutationFn: () => api<{ job_id: number }>(`/items/${itemId}/subtitles/embedded`, { method: 'POST' }) })
+  const approve = useMutation({
+    mutationFn: ({ id, approved }: { id: number; approved: boolean }) =>
+      api<{ lock?: { locked: boolean; error?: string } | null }>(`/subtitles/${id}/approve`, { method: 'POST', json: { approved } }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['item-subs', itemId] }); qc.invalidateQueries({ queryKey: ['bazarr', itemId] }) },
+  })
+  const [open, setOpen] = useState<Set<number>>(new Set())
+  const toggle = (id: number) => setOpen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n })
+
   const labels = ov.data?.labels ?? {}
   const list = tracks.data ?? []
-  const external = list.filter((t) => t.kind === 'external')
-  const embedded = list.filter((t) => t.kind === 'embedded')
+  const unread = list.filter((t) => t.kind === 'embedded' && t.status === 'embedded').length
+  const analysing = again.isPending || isRunning(again.data?.job_id)
+  const reading = embedded.isPending || isRunning(embedded.data?.job_id)
+  const isShow = kind === 'show'
+  const head = [...(isShow ? ['Episode'] : []), 'Score', 'Language', 'Format', 'Where', 'Forced', 'SDH', 'Default', 'Title / file', 'Findings', '']
 
   return (
-    <div className="max-w-5xl space-y-4">
-      <div className="flex items-center gap-3">
-        <span className="text-sm text-zinc-500">{external.length} external · {embedded.length} embedded</span>
-        {again.isError && <span className="text-xs text-red-400">{(again.error as Error).message}</span>}
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
         {last.data?.[0] && <span className="text-xs text-zinc-500">{last.data[0].message}</span>}
-        <button onClick={() => again.mutate()} disabled={running}
-          className="ml-auto flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-sm text-zinc-200 hover:border-zinc-500">
-          <RefreshCcw size={14} className={clsx(running && 'animate-spin')} />{running ? 'Analysing…' : 'Analyse again'}
-        </button>
-      </div>
-      {list.length === 0 && !tracks.isLoading && (
-        <p className="text-sm text-zinc-500">Not analysed yet. "Analyse again" reads the subtitles next to this file.</p>
-      )}
-      {external.map((t) => <Track key={t.id} t={t} labels={labels} itemId={itemId} />)}
-      {embedded.length > 0 && (
-        <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4">
-          <div className="text-sm font-medium text-zinc-300">Embedded</div>
-          <div className="mt-2 flex flex-wrap gap-2">
-            {embedded.map((t) => (
-              <span key={t.id} className="rounded-md bg-zinc-800 px-2 py-1 text-xs text-zinc-300">
-                {(t.language ?? '??').toUpperCase()} {t.format ?? ''}{t.forced ? ' · forced' : ''}{t.sdh ? ' · SDH' : ''}
-                <span className="ml-1 text-zinc-500">{t.status === 'image' ? 'image, not read' : 'not read'}</span>
-              </span>
-            ))}
-          </div>
+        <div className="ml-auto flex flex-wrap gap-2">
+          {unread > 0 && (
+            <button onClick={() => embedded.mutate()} disabled={reading} title="ffmpeg reads the whole video file once to copy the embedded text subtitles out"
+              className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-sm text-zinc-200 hover:border-zinc-500">
+              <HardDrive size={14} className={clsx(reading && 'animate-pulse')} />{reading ? 'Reading embedded…' : `Read ${unread} embedded`}
+            </button>
+          )}
+          <button onClick={() => again.mutate()} disabled={analysing}
+            className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-sm text-zinc-200 hover:border-zinc-500">
+            <RefreshCcw size={14} className={clsx(analysing && 'animate-spin')} />{analysing ? 'Analysing…' : 'Analyse again'}
+          </button>
         </div>
-      )}
+      </div>
+
+      <section className="rounded-xl border border-zinc-800 bg-zinc-900/50">
+        <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-2.5">
+          <h3 className="text-sm font-semibold text-zinc-200">Subtitles ({list.length})</h3>
+          {!isShow && (
+            <span className="flex items-center gap-1 text-xs text-zinc-500">Wanted: {languages.map((l) => (
+              <Badge key={l} tone={(Array.isArray(subLangs) ? subLangs.includes(l) : subLangs?.includes(`,${l},`)) ? 'good' : 'bad'}>{l}</Badge>))}</span>
+          )}
+        </div>
+        <div className="overflow-x-auto px-4 py-3">
+          {list.length === 0 ? (
+            <p className="text-sm text-zinc-500">{tracks.isLoading ? 'Loading…' : 'Not analysed yet. "Analyse again" reads the subtitles of this title.'}</p>
+          ) : (
+            <table className="w-full text-sm">
+              <thead className="text-left text-xs uppercase tracking-wide text-zinc-500">
+                <tr>{head.map((h, i) => <th key={i} className="pb-1.5 pr-3 font-medium">{h}</th>)}</tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-800/70">
+                {list.map((t) => {
+                  const issues = [...t.issues].sort((a, b) => ISSUE_ORDER.indexOf(a.code) - ISSUE_ORDER.indexOf(b.code))
+                  const serious = issues.filter((i) => i.severity !== 'info')
+                  const lab = (at?: number | null) => `/lab?item=${t.item_id}&sub=${encodeURIComponent(t.kind === 'embedded' ? `${t.media_file_id}:emb:${t.ref}` : `${t.media_file_id}:${t.ref}`)}${at != null ? `&t=${Math.max(0, Math.floor(at - 3))}` : ''}`
+                  const canPlay = t.kind === 'external' || t.status === 'ok'
+                  const findings = t.status === 'image' ? <span className="text-zinc-500">Image subtitle, not read</span>
+                    : t.status === 'embedded' ? <span className="text-zinc-500">Not read yet</span>
+                    : t.status === 'error' ? <span className="text-red-300">{t.error}</span>
+                    : serious.length ? <span className="text-zinc-300">{serious.slice(0, 2).map((i) => issueText(i, labels)).join(' · ')}{serious.length > 2 ? ` · +${serious.length - 2}` : ''}</span>
+                    : <span className="text-emerald-400/80">No problems found</span>
+                  const isOpen = open.has(t.id)
+                  return (
+                    <Fragment key={t.id}>
+                      <tr className={clsx(isOpen && 'bg-zinc-900/60')}>
+                        {isShow && <td className="py-1.5 pr-3 align-top font-mono text-xs text-zinc-400">{t.episode_label}</td>}
+                        <td className="py-1.5 pr-3 align-top"><ScorePill score={t.status === 'ok' ? t.score : null} after={t.score_after} size="sm" /></td>
+                        <td className="py-1.5 pr-3 align-top text-zinc-300">{t.language ? t.language_name : <span className="text-red-300">Unknown</span>}</td>
+                        <td className="py-1.5 pr-3 align-top text-zinc-300">{t.format_name}</td>
+                        <td className="py-1.5 pr-3 align-top">{t.kind === 'external' ? <Badge tone="info">External</Badge> : <span className="text-zinc-300">Embedded</span>}</td>
+                        <td className="py-1.5 pr-3 align-top">{tick(t.forced)}</td>
+                        <td className="py-1.5 pr-3 align-top">{tick(t.sdh)}</td>
+                        <td className="py-1.5 pr-3 align-top">{tick(t.default)}</td>
+                        <td className="max-w-[18rem] truncate py-1.5 pr-3 align-top">
+                          {t.kind === 'external' ? <span className="font-mono text-xs text-zinc-400" title={t.ref}>{t.ref}</span> : <span className="text-zinc-400">{t.title}</span>}
+                        </td>
+                        <td className="py-1.5 pr-3 align-top text-xs">{findings}</td>
+                        <td className="whitespace-nowrap py-1.5 align-top">
+                          <div className="flex items-center justify-end gap-3 text-xs">
+                            {(issues.length > 0 || t.status === 'ok') && (
+                              <button onClick={() => toggle(t.id)} className="text-zinc-400 hover:text-zinc-100">{isOpen ? 'Hide' : 'Details'}</button>
+                            )}
+                            {canPlay && <Link to={lab()} className="flex items-center gap-1 text-zinc-400 hover:text-amber-300"><Play size={12} />Check sync</Link>}
+                            {t.approved_at && !t.approved_changed ? (
+                              <button onClick={() => approve.mutate({ id: t.id, approved: false })} title={`Approved ${t.approved_at}. Click to remove the approval.`}
+                                className="flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 font-semibold text-emerald-300">
+                                <Check size={12} />Approved
+                              </button>
+                            ) : (
+                              <button onClick={() => approve.mutate({ id: t.id, approved: true })}
+                                title={t.approved_changed ? 'The subtitle changed after it was approved' : 'Mark as checked and good'}
+                                className={clsx('flex items-center gap-1 rounded border px-1.5 py-0.5', t.approved_changed ? 'border-amber-500/40 text-amber-300' : 'border-zinc-700 text-zinc-300 hover:border-zinc-500')}>
+                                <Check size={12} />{t.approved_changed ? 'Changed – approve again' : 'Approve'}
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                      {isOpen && (
+                        <tr className="bg-zinc-900/60">
+                          <td colSpan={head.length} className="px-3 pb-3 pt-1">
+                            <Details t={t} labels={labels} lab={lab} issues={issues} />
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  )
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </section>
+      {approve.data?.lock?.error && <p className="text-sm text-amber-300">Approved, but Bazarr could not be locked: {approve.data.lock.error}</p>}
+
+      <BazarrPanel itemId={itemId} seriesOnly={isShow} />
     </div>
   )
 }
 
-function Track({ t, labels, itemId }: { t: SubTrack; labels: Record<string, string>; itemId: number }) {
+function Details({ t, labels, lab, issues }: { t: SubTrack; labels: Record<string, string>; lab: (at?: number | null) => string; issues: SubTrack['issues'] }) {
   const m = t.metrics
-  const issues = [...t.issues].sort((a, b) => ISSUE_ORDER.indexOf(a.code) - ISSUE_ORDER.indexOf(b.code))
-  const lab = (at?: number | null) => `/lab?item=${t.item_id}&sub=${encodeURIComponent(`${t.media_file_id}:${t.ref}`)}${at != null ? `&t=${Math.max(0, Math.floor(at - 3))}` : ''}`
   return (
-    <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
-      <div className="flex items-start gap-4">
-        <GradeBadge grade={t.status === 'error' ? 'F' : t.grade} after={t.grade_after} />
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="truncate font-medium text-zinc-100">{t.ref}</span>
-            <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[11px] font-semibold uppercase text-zinc-300">{t.language ?? '??'}</span>
-            {t.forced && <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[11px] uppercase text-zinc-400">forced</span>}
-            {t.sdh && <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[11px] uppercase text-zinc-400">sdh</span>}
+    <div className="space-y-2">
+      <div className="text-xs text-zinc-500">
+        {[m.cues != null && `${m.cues} lines`, m.words != null && `${m.words} words`, m.unknown_pct != null && `${m.unknown_pct}% words not in the word list`,
+          t.encoding, m.last != null && `last line at ${fmtTime(m.last as number)}`, t.analysed_at && `read ${t.analysed_at}`].filter(Boolean).join(' · ')}
+      </div>
+      {issues.map((i) => (
+        <div key={i.code} className="text-sm">
+          <div className={clsx('flex items-center gap-2', sevTone[i.severity])}>
+            {issueText(i, labels)}
+            {i.auto && <span className="rounded bg-emerald-500/10 px-1.5 text-[10px] font-semibold uppercase text-emerald-300">fixable automatically</span>}
+            {i.code === 'unknown_words' && <span className="text-xs text-zinc-500">(names and made-up words count too; does not lower the score)</span>}
           </div>
-          <div className="mt-1 text-xs text-zinc-500">
-            {t.status === 'error' ? t.error : [
-              m.cues != null && `${m.cues} lines`, m.words != null && `${m.words} words`,
-              m.unknown_pct != null && `${m.unknown_pct}% unknown words`, t.encoding,
-              m.last != null && `last line ${fmtTime(m.last as number)}`,
-            ].filter(Boolean).join(' · ')}
-          </div>
+          {i.words && i.words.length > 0 && <div className="mt-0.5 text-xs text-zinc-500">{i.words.slice(0, 12).join(', ')}</div>}
+          {i.examples.length > 0 && (
+            <div className="mt-1 space-y-0.5">
+              {i.examples.map((e, k) => (
+                <div key={k} className="flex gap-3 text-xs">
+                  {e.t != null ? <Link to={lab(e.t)} className="w-16 shrink-0 font-mono text-zinc-500 hover:text-amber-300">{fmtTime(e.t)}</Link> : <span className="w-16 shrink-0" />}
+                  <span className="truncate text-zinc-400">{e.text}</span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
-        {itemId === t.item_id && (
-          <Link to={lab()} className="flex items-center gap-1.5 rounded-lg border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:border-zinc-500">
-            <Play size={12} />Check sync
-          </Link>
+      ))}
+    </div>
+  )
+}
+
+const stateTone: Record<string, string> = {
+  locked: 'text-emerald-300', complete: 'text-emerald-300', lock_lost: 'text-red-300', upgradable: 'text-amber-300',
+  wanted: 'text-amber-300', unmanaged: 'text-zinc-400',
+}
+
+function BazarrPanel({ itemId, seriesOnly }: { itemId: number; seriesOnly?: boolean }) {
+  const qc = useQueryClient()
+  const conns = useQuery({ queryKey: ['connections'], queryFn: () => api<{ kind: string }[]>('/connections') })
+  const has = (conns.data ?? []).some((c) => c.kind === 'bazarr')
+  const st = useQuery({ queryKey: ['bazarr', itemId], enabled: has, retry: false, queryFn: () => api<BazarrStatus>(`/items/${itemId}/bazarr`) })
+  const refresh = () => { qc.invalidateQueries({ queryKey: ['bazarr', itemId] }); qc.invalidateQueries({ queryKey: ['item-subs', itemId] }) }
+  const lock = useMutation({ mutationFn: (locked: boolean) => api(`/items/${itemId}/bazarr/lock`, { method: 'POST', json: { locked } }), onSuccess: refresh })
+  const auto = useMutation({
+    mutationFn: (language: string) => api<{ replaced: boolean; message: string }>(`/items/${itemId}/bazarr/search`, { method: 'POST', json: { language } }),
+    onSuccess: refresh,
+  })
+  const manual = useMutation({ mutationFn: () => api<{ results: BazarrResult[] }>(`/items/${itemId}/bazarr/manual`) })
+  const grab = useMutation({
+    mutationFn: (r: BazarrResult) => api(`/items/${itemId}/bazarr/manual`, { method: 'POST', json: r }),
+    onSuccess: refresh,
+  })
+  if (!has) return null
+  const s = st.data
+  const locked = s?.state === 'locked'
+  const langs = [...new Set((s?.profile_languages?.length ? s.profile_languages : ['SV', 'EN']).map((l) => l.split(' ')[0].toLowerCase()))]
+
+  return (
+    <section className="rounded-xl border border-zinc-800 bg-zinc-900/50">
+      <div className="flex flex-wrap items-center gap-3 border-b border-zinc-800 px-4 py-2.5">
+        <h3 className="text-sm font-semibold text-zinc-200">Bazarr</h3>
+        {s?.known && <span className={clsx('text-sm', stateTone[s.state ?? ''])}>{s.why}</span>}
+        {s && !s.known && <span className="text-sm text-zinc-400">{s.reason}</span>}
+        {st.isError && <span className="text-sm text-zinc-500">{(st.error as Error).message}</span>}
+        {s?.known && (
+          <button onClick={() => lock.mutate(!locked)} disabled={lock.isPending}
+            className={clsx('ml-auto flex items-center gap-1.5 rounded-lg border px-3 py-1 text-sm',
+              locked ? 'border-zinc-700 text-zinc-300 hover:border-zinc-500' : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200 hover:border-emerald-400')}>
+            {locked ? <><Unlock size={14} />Unlock</> : <><Lock size={14} />{s.kind === 'movie' ? 'Lock in Bazarr' : 'Lock series in Bazarr'}</>}
+          </button>
         )}
       </div>
-      {issues.length > 0 && (
-        <div className="mt-3 space-y-2 border-t border-zinc-800 pt-3">
-          {issues.map((i) => (
-            <div key={i.code} className="text-sm">
-              <div className={clsx('flex items-center gap-2', sevTone[i.severity])}>
-                {issueText(i, labels)}
-                {i.auto && <span className="rounded bg-emerald-500/10 px-1.5 text-[10px] font-semibold uppercase text-emerald-300">auto-fixable</span>}
-              </div>
-              {i.words && i.words.length > 0 && <div className="mt-0.5 text-xs text-zinc-500">{i.words.slice(0, 10).join(', ')}</div>}
-              {i.examples.length > 0 && (
-                <div className="mt-1 space-y-0.5">
-                  {i.examples.map((e, k) => (
-                    <div key={k} className="flex gap-3 text-xs">
-                      {e.t != null
-                        ? <Link to={lab(e.t)} className="w-16 shrink-0 font-mono text-zinc-500 hover:text-amber-300">{fmtTime(e.t)}</Link>
-                        : <span className="w-16 shrink-0" />}
-                      <span className="truncate text-zinc-400">{e.text}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
+      {s?.known && (
+        <div className="space-y-3 px-4 py-3 text-sm">
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-xs text-zinc-500">
+            <span>Profile: <span className="text-zinc-300">{s.profile?.name ?? (s.lock ? 'none (locked)' : 'none')}</span></span>
+            {!!s.profile_languages?.length && <span>Languages: <span className="text-zinc-300">{s.profile_languages.join(', ')}</span></span>}
+            {s.kind !== 'movie' && <span>Locks and profiles apply to the whole series{s.series_title ? ` (${s.series_title})` : ''}.</span>}
+          </div>
+
+          {!seriesOnly && (locked ? (
+            <p className="text-xs text-zinc-500">Unlock to let Bazarr search; it needs the language profile to know what to look for.</p>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              {langs.map((l) => (
+                <button key={l} onClick={() => auto.mutate(l)} disabled={auto.isPending}
+                  title="Bazarr picks the best result for this language and replaces the current subtitle"
+                  className="flex items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-1 text-zinc-200 hover:border-zinc-500">
+                  <Search size={13} />Automatic {l.toUpperCase()}
+                </button>
+              ))}
+              <button onClick={() => manual.mutate()} disabled={manual.isPending}
+                className="flex items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-1 text-zinc-200 hover:border-zinc-500">
+                <Search size={13} />{manual.isPending ? 'Searching providers…' : 'Manual search'}
+              </button>
+              {auto.isPending && <span className="text-xs text-zinc-500">Bazarr is searching…</span>}
+              {auto.data && <span className={clsx('text-xs', auto.data.replaced ? 'text-emerald-300' : 'text-zinc-400')}>{auto.data.message}</span>}
+              {(auto.error || manual.error) && <span className="text-xs text-red-300">{((auto.error || manual.error) as Error).message}</span>}
             </div>
           ))}
+
+          {manual.data && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="text-left uppercase tracking-wide text-zinc-500">
+                  <tr><th className="pb-1 pr-3">Score</th><th className="pr-3">Lang</th><th className="pr-3">Provider</th><th className="pr-3">Release</th><th className="pr-3">Matches</th><th className="pr-3">Doesn't match</th><th /></tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/70">
+                  {manual.data.results.map((r, i) => (
+                    <tr key={i}>
+                      <td className="py-1.5 pr-3"><ScorePill score={r.score} size="sm" /></td>
+                      <td className="pr-3 text-zinc-300">{r.language.toUpperCase()}{r.hi ? ' HI' : ''}{r.forced ? ' forced' : ''}</td>
+                      <td className="pr-3 text-zinc-300">{r.provider}</td>
+                      <td className="max-w-[20rem] truncate pr-3 font-mono text-zinc-400" title={r.release_info.join('\n')}>{r.release_info[0]}</td>
+                      <td className="pr-3 text-emerald-300/80">{r.matches.join(', ')}</td>
+                      <td className="pr-3 text-red-300/80">{r.dont_matches.join(', ')}</td>
+                      <td className="text-right">
+                        <button onClick={() => grab.mutate(r)} disabled={grab.isPending}
+                          className="flex items-center gap-1 rounded border border-zinc-700 px-2 py-0.5 text-zinc-200 hover:border-zinc-500">
+                          <Download size={12} />Download
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {manual.data.results.length === 0 && <tr><td colSpan={7} className="py-2 text-zinc-500">Bazarr's providers found nothing.</td></tr>}
+                </tbody>
+              </table>
+              {grab.isSuccess && <p className="mt-1 text-xs text-emerald-300">Downloaded. Curatarr reads it at the next analysis.</p>}
+            </div>
+          )}
+
+          {!!s.history?.length && (
+            <div>
+              <div className="mb-1 text-xs uppercase tracking-wide text-zinc-500">History</div>
+              <div className="space-y-0.5 text-xs">
+                {s.history.slice(0, 5).map((h, i) => (
+                  <div key={i} className="flex gap-3">
+                    <span className="w-32 shrink-0 font-mono text-zinc-500">{h.when}</span>
+                    <span className="text-zinc-300">{h.action} {h.language}{h.provider ? ` · ${h.provider}` : ''}{h.score ? ` · ${h.score}` : ''}</span>
+                    {h.upgradable && <span className="text-amber-300">may be upgraded</span>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
-    </div>
+    </section>
   )
 }

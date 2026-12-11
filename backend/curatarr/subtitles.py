@@ -22,7 +22,7 @@ from .scanner import find_sidecars, map_path
 TEXT_FORMATS = {"srt", "ass", "ssa", "vtt", "sub"}
 IMAGE_CODECS = {"pgs", "hdmv_pgs_subtitle", "vobsub", "dvd_subtitle", "dvb_subtitle", "dvdsub"}
 DICT_DIR = Path(os.environ.get("CURATARR_DICT_DIR", "/usr/share/curatarr/dict"))
-ANALYSER_VERSION = 2
+ANALYSER_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS subtitle (
@@ -52,8 +52,42 @@ CREATE TABLE IF NOT EXISTS subtitle (
     UNIQUE (media_file_id, kind, ref)
 );
 CREATE INDEX IF NOT EXISTS subtitle_item ON subtitle(item_id);
+CREATE TABLE IF NOT EXISTS bazarr_lock (
+    id            INTEGER PRIMARY KEY,
+    kind          TEXT NOT NULL,             -- movie | series
+    arr_id        INTEGER NOT NULL,          -- radarr movie id or sonarr series id
+    item_id       INTEGER,
+    title         TEXT,
+    previous_profile INTEGER,
+    locked_at     TEXT NOT NULL,
+    checked_at    TEXT,
+    UNIQUE (kind, arr_id)
+);
 CREATE INDEX IF NOT EXISTS subtitle_grade ON subtitle(grade);
 """
+
+
+EXTRA_COLUMNS = (("score_after", "INTEGER"), ("approved_at", "TEXT"), ("approved_size", "INTEGER"),
+                 ("approved_mtime", "REAL"), ("cache_path", "TEXT"))
+
+
+async def migrate(conn):
+    async with conn.execute("PRAGMA table_info(subtitle)") as cur:
+        cols = {r[1] for r in await cur.fetchall()}
+    for col, decl in EXTRA_COLUMNS:
+        if col not in cols:
+            await conn.execute(f"ALTER TABLE subtitle ADD COLUMN {col} {decl}")
+
+
+def band(score) -> str | None:
+    """Colour for a 0–100 score."""
+    if score is None:
+        return None
+    return "green" if score >= 90 else "yellow" if score >= 75 else "orange" if score >= 50 else "red"
+
+
+BAND_SQL = {"green": "s.score >= 90", "yellow": "s.score >= 75 AND s.score < 90",
+            "orange": "s.score >= 50 AND s.score < 75", "red": "s.score < 50"}
 
 
 # ---------------------------------------------------------------- dictionaries
@@ -261,9 +295,9 @@ def analyse_text(raw: bytes, fmt: str, language: str | None, video_duration: flo
         score -= p; auto_penalty += p
         add("missing_space", n_space, "low", True, space)
     if not wrong and tokens_total >= 50 and m["unknown_pct"] is not None and m["unknown_pct"] > 4:
-        p = min(35, (m["unknown_pct"] - 4) * 4)
-        score -= p
-        add("unknown_words", round(m["unknown_pct"]), "medium" if m["unknown_pct"] < 10 else "high", False,
+        # Information only: names, places and words made up for a film's world are "unknown" too,
+        # so this does not lower the score.
+        add("unknown_words", round(m["unknown_pct"]), "info", False,
             unknown_examples, pct=m["unknown_pct"], words=m["unknown_top"])
     if n_overlap + n_bad:
         p = min(15, 300 * (n_overlap + n_bad) / lines)
@@ -288,7 +322,7 @@ def analyse_text(raw: bytes, fmt: str, language: str | None, video_duration: flo
 
     score = max(0, round(score))
     after = max(0, min(100, round(score + auto_penalty)))
-    return {"metrics": m, "issues": issues, "score": score, "grade": grade(score),
+    return {"metrics": m, "issues": issues, "score": score, "grade": grade(score), "score_after": after,
             "grade_after": grade(after), "encoding": encoding, "detected_lang": detected}
 
 
@@ -315,15 +349,19 @@ async def inventory_file(row: dict, mappings, *, force: bool = False, job_id=Non
     # Embedded tracks: recorded, not read (that would mean reading the whole video file).
     keep_embedded = set()
     for i, s in enumerate(subtitles):
-        ref = str(s.get("index", i))
+        ref = str(i)                     # order among the file's subtitle tracks (ffmpeg's 0:s:N)
         keep_embedded.add(ref)
         codec = (s.get("codec") or "").lower()
+        status = "image" if codec in IMAGE_CODECS else "embedded"
+        # A track that was read keeps its result until the video file changes.
         await db.execute_nocommit(
             "INSERT INTO subtitle (media_file_id, item_id, kind, ref, format, language, forced, sdh, title, status) "
             "VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(media_file_id, kind, ref) DO UPDATE SET format=excluded.format, "
-            "language=excluded.language, forced=excluded.forced, sdh=excluded.sdh, title=excluded.title, status=excluded.status",
+            "language=excluded.language, forced=excluded.forced, sdh=excluded.sdh, title=excluded.title, "
+            "status=CASE WHEN subtitle.status IN ('ok','error') AND subtitle.size IS ? AND excluded.status='embedded' "
+            "THEN subtitle.status ELSE excluded.status END",
             (row["id"], row["item_id"], "embedded", ref, codec or None, s.get("language"), int(bool(s.get("forced"))),
-             int(bool(s.get("sdh"))), s.get("title"), "image" if codec in IMAGE_CODECS else "embedded"))
+             int(bool(s.get("sdh"))), s.get("title"), status, row.get("size")))
     await _delete_missing(row["id"], "embedded", keep_embedded)
 
     outdated = await db.fetchone("SELECT 1 FROM subtitle WHERE media_file_id=? AND kind='external' AND status IN ('ok','error') "
@@ -363,20 +401,130 @@ async def inventory_file(row: dict, mappings, *, force: bool = False, job_id=Non
         status = "error" if result.get("error") else "ok"
         await db.execute_nocommit(
             "INSERT INTO subtitle (media_file_id, item_id, kind, ref, format, language, forced, sdh, size, mtime, "
-            "status, error, grade, score, grade_after, detected_lang, encoding, metrics, issues, analysed_at, version) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(media_file_id, kind, ref) DO UPDATE SET "
+            "status, error, grade, score, grade_after, detected_lang, encoding, metrics, issues, analysed_at, version, score_after) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(media_file_id, kind, ref) DO UPDATE SET "
             "format=excluded.format, language=excluded.language, forced=excluded.forced, sdh=excluded.sdh, size=excluded.size, "
             "mtime=excluded.mtime, status=excluded.status, error=excluded.error, grade=excluded.grade, score=excluded.score, "
             "grade_after=excluded.grade_after, detected_lang=excluded.detected_lang, encoding=excluded.encoding, "
-            "metrics=excluded.metrics, issues=excluded.issues, analysed_at=excluded.analysed_at, version=excluded.version",
+            "metrics=excluded.metrics, issues=excluded.issues, analysed_at=excluded.analysed_at, version=excluded.version, "
+            "score_after=excluded.score_after",
             (*base, status, result.get("error"), result.get("grade"), result.get("score"), result.get("grade_after"),
              result.get("detected_lang"), result.get("encoding"), json.dumps(result.get("metrics") or {}),
              json.dumps(result.get("issues") or []), datetime.now(timezone.utc).isoformat(timespec="seconds"),
-             ANALYSER_VERSION))
+             ANALYSER_VERSION, result.get("score_after")))
     await _delete_missing(row["id"], "external", keep)
     await db.execute_nocommit("UPDATE media_file SET subs_sig=?, subs_checked_at=? WHERE id=?",
                               (sig, datetime.now(timezone.utc).isoformat(timespec="seconds"), row["id"]))
     return counts
+
+
+TEXT_CODECS = {"subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text"}
+
+
+async def read_embedded(row: dict, mappings, *, job=None) -> dict:
+    """Copy the embedded text subtitles of one file out with ffmpeg, cache them in /config and grade
+    them like external ones. ffmpeg has to read the whole video file to do this, so it only happens
+    on request or in small nightly batches, and never again while the file is unchanged."""
+    import asyncio
+
+    from .db import CONFIG_DIR
+
+    local = row.get("local_path") or map_path(row["plex_path"], mappings)
+    if not local or not os.path.exists(local):
+        return {"error": "The video file is not reachable inside the container"}
+    st = os.stat(local)
+    probe = await asyncio.create_subprocess_exec(
+        "ffprobe", "-v", "error", "-select_streams", "s", "-show_entries", "stream=codec_name:stream_tags=language",
+        "-of", "json", local, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    out, _ = await probe.communicate()
+    try:
+        streams = json.loads(out or b"{}").get("streams", [])
+    except ValueError:
+        streams = []
+    text = [(n, (s.get("codec_name") or "").lower()) for n, s in enumerate(streams)
+            if (s.get("codec_name") or "").lower() in TEXT_CODECS]
+    cache = CONFIG_DIR / "subcache" / str(row["id"])
+    cache.mkdir(parents=True, exist_ok=True)
+    if not text:
+        return {"read": 0, "image": len(streams)}
+    args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", local]
+    for n, _ in text:
+        args += ["-map", f"0:s:{n}", "-c:s", "srt", str(cache / f"{n}.srt")]
+    proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+    try:
+        _, err = await proc.communicate()
+    except asyncio.CancelledError:
+        proc.terminate()
+        raise
+    if proc.returncode != 0:
+        return {"error": f"ffmpeg could not copy the subtitles: {(err or b'').decode(errors='replace')[-200:]}"}
+    read = 0
+    for n, codec in text:
+        path = cache / f"{n}.srt"
+        sub = await db.fetchone("SELECT id, language, forced FROM subtitle WHERE media_file_id=? AND kind='embedded' AND ref=?",
+                                (row["id"], str(n)))
+        if not sub or not path.exists():
+            continue
+        result = analyse_text(path.read_bytes(), "srt", sub["language"], row.get("duration"), bool(sub["forced"]))
+        status = "error" if result.get("error") else "ok"
+        await db.execute_nocommit(
+            "UPDATE subtitle SET status=?, error=?, grade=?, score=?, grade_after=?, score_after=?, detected_lang=?, "
+            "encoding=?, metrics=?, issues=?, analysed_at=?, version=?, size=?, mtime=?, cache_path=? WHERE id=?",
+            (status, result.get("error"), result.get("grade"), result.get("score"), result.get("grade_after"),
+             result.get("score_after"), result.get("detected_lang"), result.get("encoding"),
+             json.dumps(result.get("metrics") or {}), json.dumps(result.get("issues") or []),
+             datetime.now(timezone.utc).isoformat(timespec="seconds"), ANALYSER_VERSION, st.st_size, st.st_mtime,
+             str(path), sub["id"]))
+        read += 1
+    return {"read": read, "image": len(streams) - len(text)}
+
+
+async def read_embedded_job(job: jobs.Job, *, item_id: int | None = None):
+    """Read embedded text subtitles: for one title, or a nightly batch of titles not read yet."""
+    mappings = await db.get_setting("path_mappings")
+    if item_id:
+        rows = await db.fetchall("SELECT * FROM media_file WHERE item_id=? OR item_id IN (SELECT id FROM item WHERE parent_id=?)",
+                                 (item_id, item_id))
+    else:
+        size = int(await db.get_setting("embedded_batch_size") or 20)
+        rows = await db.fetchall(
+            "SELECT f.* FROM media_file f WHERE EXISTS (SELECT 1 FROM subtitle s WHERE s.media_file_id=f.id "
+            "AND s.kind='embedded' AND s.status='embedded') ORDER BY f.id LIMIT ?", (size,))
+    await job.set_total(len(rows))
+    totals = Counter()
+    for r in rows:
+        await job.checkpoint()
+        await job.advance(0, message=f"Reading {Path(r['plex_path']).name}")
+        res = await read_embedded(r, mappings, job=job)
+        if res.get("error"):
+            totals["error"] += 1
+            await job.log("subtitles", f"{Path(r['plex_path']).name}: {res['error']}", level="warning",
+                          item_id=r["item_id"])
+        totals["read"] += res.get("read", 0)
+        await db.commit()
+        events.library_changed()
+        await job.advance(message=Path(r["plex_path"]).name)
+    left = (await db.fetchone("SELECT count(DISTINCT media_file_id) AS n FROM subtitle WHERE kind='embedded' AND status='embedded'"))["n"]
+    msg = f"Embedded subtitles: read {totals['read']} tracks from {len(rows)} files" + (f", {left} files left" if not item_id else "")
+    await job.log("subtitles", msg, level="success", item_id=item_id)
+    return msg
+
+
+async def approve(sub_id: int, approved: bool) -> dict:
+    row = await db.fetchone("SELECT s.*, f.size AS file_size, f.mtime AS file_mtime FROM subtitle s "
+                            "JOIN media_file f ON f.id=s.media_file_id WHERE s.id=?", (sub_id,))
+    if not row:
+        raise LookupError("Subtitle not found")
+    if approved:
+        size, mtime = (row["size"], row["mtime"]) if row["kind"] == "external" else (row["file_size"], row["file_mtime"])
+        await db.execute("UPDATE subtitle SET approved_at=?, approved_size=?, approved_mtime=? WHERE id=?",
+                         (datetime.now(timezone.utc).isoformat(timespec="seconds"), size, mtime, sub_id))
+    else:
+        await db.execute("UPDATE subtitle SET approved_at=NULL, approved_size=NULL, approved_mtime=NULL WHERE id=?", (sub_id,))
+    await events.log("subtitles", f"{'Approved' if approved else 'Approval removed'}: {row['ref'] if row['kind'] == 'external' else 'embedded track ' + row['ref']}",
+                     item_id=row["item_id"])
+    events.item_changed(row["item_id"], None)
+    return {"ok": True}
 
 
 async def _delete_missing(file_id: int, kind: str, keep: set):
@@ -436,26 +584,54 @@ ISSUE_LABELS = {
 
 
 def _row(r: dict) -> dict:
-    out = {k: r[k] for k in ("id", "item_id", "media_file_id", "kind", "ref", "format", "language", "status", "error",
-                             "grade", "score", "grade_after", "detected_lang", "encoding", "analysed_at")}
+    from .standards import SUB_FORMATS, language_name
+
+    out = {k: r.get(k) for k in ("id", "item_id", "media_file_id", "kind", "ref", "format", "language", "title", "status",
+                                 "error", "score", "score_after", "detected_lang", "encoding", "analysed_at", "approved_at")}
     out["forced"], out["sdh"] = bool(r["forced"]), bool(r["sdh"])
+    out["band"], out["band_after"] = band(r.get("score")), band(r.get("score_after"))
     out["metrics"] = json.loads(r.get("metrics") or "{}")
     out["issues"] = json.loads(r.get("issues") or "[]")
+    out["language_name"] = language_name(r.get("language")) if r.get("language") else None
+    out["format_name"] = SUB_FORMATS.get((r.get("format") or "").lower(), (r.get("format") or "?").upper())
+    out["approved_changed"] = bool(r.get("approved_at")) and (
+        (r["kind"] == "external" and (r.get("approved_size"), r.get("approved_mtime")) != (r.get("size"), r.get("mtime")))
+        or (r["kind"] == "embedded" and r.get("file_size") is not None and r.get("approved_size") != r.get("file_size")))
     return out
 
 
 async def for_item(item_id: int) -> list[dict]:
-    rows = await db.fetchall("SELECT s.* FROM subtitle s WHERE s.item_id=? OR s.item_id IN (SELECT id FROM item WHERE parent_id=?) "
-                             "ORDER BY s.kind DESC, s.language, s.ref", (item_id, item_id))
-    return [_row(r) for r in rows]
+    rows = await db.fetchall(
+        "SELECT s.*, f.size AS file_size, f.subtitles AS file_subs, i.kind AS item_kind, i.season, i.episode, "
+        "i.title AS item_title FROM subtitle s JOIN media_file f ON f.id=s.media_file_id JOIN item i ON i.id=s.item_id "
+        "WHERE s.item_id=? OR s.item_id IN (SELECT id FROM item WHERE parent_id=?) "
+        "ORDER BY i.season, i.episode, s.kind DESC, s.language, s.ref", (item_id, item_id))
+    out = []
+    for r in rows:
+        d = _row(r)
+        if r["kind"] == "embedded":
+            subs = json.loads(r.get("file_subs") or "[]")
+            n = int(r["ref"]) if str(r["ref"]).isdigit() else -1
+            d["default"] = bool(subs[n].get("default")) if 0 <= n < len(subs) else False
+        else:
+            d["default"] = False
+        if r["item_kind"] == "episode":
+            d["episode_label"] = f"S{(r['season'] or 0):02d}E{(r['episode'] or 0):02d}"
+            d["episode_title"] = r["item_title"]
+        out.append(d)
+    return out
 
 
 async def overview() -> dict:
-    grades = {r["grade"] or "-": r["n"] for r in await db.fetchall(
-        "SELECT grade, count(*) AS n FROM subtitle WHERE kind='external' AND status='ok' GROUP BY grade")}
+    bands = {}
+    for name, cond in BAND_SQL.items():
+        bands[name] = (await db.fetchone(f"SELECT count(*) AS n FROM subtitle s WHERE s.status='ok' AND {cond}"))["n"]
+    approved = (await db.fetchone("SELECT count(*) AS n FROM subtitle WHERE approved_at IS NOT NULL"))["n"]
+    embedded_unread = (await db.fetchone("SELECT count(*) AS n FROM subtitle WHERE kind='embedded' AND status='embedded'"))["n"]
     status = {r["status"]: r["n"] for r in await db.fetchall(
         "SELECT status, count(*) AS n FROM subtitle GROUP BY status")}
-    auto = (await db.fetchone("SELECT count(*) AS n FROM subtitle WHERE status='ok' AND grade_after < grade"))["n"]
+    auto = (await db.fetchone("SELECT count(*) AS n FROM subtitle WHERE status='ok' AND score_after > score AND score < 90 "
+                              "AND approved_at IS NULL"))["n"]
     issues = Counter()
     for r in await db.fetchall("SELECT issues FROM subtitle WHERE status='ok' AND issues != '[]'"):
         for i in json.loads(r["issues"]):
@@ -467,18 +643,21 @@ async def overview() -> dict:
             "SELECT count(DISTINCT i.id) AS n FROM item i JOIN media_file f ON f.item_id=i.id "
             "WHERE i.kind IN ('movie','episode') AND f.sub_langs NOT LIKE ?", (f"%,{lang},%",)))["n"]
     pending = (await db.fetchone("SELECT count(*) AS n FROM media_file WHERE item_id IS NOT NULL AND subs_checked_at IS NULL"))["n"]
-    return {"grades": grades, "status": status, "auto_fixable": auto, "issues": dict(issues), "labels": ISSUE_LABELS,
+    return {"bands": bands, "approved": approved, "embedded_unread": embedded_unread, "status": status, "auto_fixable": auto, "issues": dict(issues), "labels": ISSUE_LABELS,
             "missing": missing, "files_pending": pending, "dictionaries": dictionaries()}
 
 
-async def listing(*, grade: str | None = None, issue: str | None = None, language: str | None = None,
-                  q: str | None = None, sort: str = "score", auto: bool = False, limit: int = 100, offset: int = 0) -> dict:
-    where = ["s.kind='external'", "s.status IN ('ok','error')"]
+async def listing(*, bands: list[str] | None = None, issue: str | None = None, language: str | None = None,
+                  q: str | None = None, sort: str = "score", auto: bool = False, approved: bool | None = None,
+                  limit: int = 100, offset: int = 0) -> dict:
+    where = ["s.status IN ('ok','error')"]
     args: list = []
     if auto:
-        where.append("s.grade_after < s.grade")
-    if grade:
-        where.append("s.grade IN (" + ",".join("?" * len(grade)) + ")"); args += list(grade)
+        where.append("s.score_after > s.score AND s.score < 90 AND s.approved_at IS NULL")
+    if bands:
+        where.append("(" + " OR ".join(BAND_SQL[b] for b in bands if b in BAND_SQL) + ")")
+    if approved is not None:
+        where.append("s.approved_at IS NOT NULL" if approved else "s.approved_at IS NULL")
     if issue:
         where.append("s.issues LIKE ?"); args.append(f'%"code": "{issue}"%')
     if language:

@@ -339,8 +339,12 @@ async def full_sync(job: jobs.Job):
     return f"{counts['movie']} movies, {counts['show']} series, {counts['episode']} episodes"
 
 
-async def refresh_plex_item(rating_key: str):
-    """Pull one item from Plex after a live notification and rescan its files."""
+async def refresh_plex_item(rating_key: str, follow_up: bool = True):
+    """Pull one item from Plex after a live notification and take Plex's track info.
+
+    Plex reports an item as processed when it has scanned it; its detailed media analysis often
+    finishes a little later. So Plex is asked once more two minutes on. The file is only read with
+    ffprobe when Plex has no track info for it."""
     conn = await plex_connection()
     if not conn:
         return
@@ -370,13 +374,24 @@ async def refresh_plex_item(rating_key: str):
         return
     await db.commit()
     await events.log("plex", f"Plex updated “{row.get('title')}” – refreshed", item_id=item_id)
-    from . import scanner
+    from . import plexmedia, scanner
     mappings = await db.get_setting("path_mappings")
-    for f in await db.fetchall("SELECT * FROM media_file WHERE item_id=?", (item_id,)):
-        await scanner.probe_file(f, mappings)
+    files = await db.fetchall("SELECT * FROM media_file WHERE item_id=?", (item_id,))
+    filled = await plexmedia.fill(files, fresh=True) if files else set()
+    for f in files:
+        if f["id"] not in filled:
+            await scanner.probe_file(f, mappings)
     await db.commit()
     events.item_changed(item_id, kind)
     events.library_changed()
+    if follow_up and kind in ("movie", "episode"):
+        async def again():
+            await asyncio.sleep(120)
+            try:
+                await refresh_plex_item(rating_key, follow_up=False)
+            except Exception as exc:  # noqa: BLE001
+                await events.log("plex", f"Could not re-read “{row.get('title')}” from Plex: {exc}", level="warning")
+        asyncio.create_task(again())
 
 
 async def remove_plex_item(rating_key: str):

@@ -42,7 +42,7 @@ export function useLiveEvents() {
       es.addEventListener('activity', (e) => onActivity(qc, JSON.parse((e as MessageEvent).data)))
       es.addEventListener('item', (e) => {
         const { id } = JSON.parse((e as MessageEvent).data)
-        if (id) invalidate(JSON.stringify(['item', id]))
+        if (id) invalidate(JSON.stringify(['item', id]), JSON.stringify(['item-subs', id]), JSON.stringify(['bazarr', id]))
         invalidate('["items"]')
       })
       es.addEventListener('library', () => {

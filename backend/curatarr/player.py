@@ -253,12 +253,20 @@ async def stop(sid: str):
 # ---------------------------------------------------------------- subtitles for the overlay
 
 async def subtitle_sources(item_id: int) -> list[dict]:
-    """External text subtitles next to the title's video, from the subtitle inventory."""
-    rows = await db.fetchall("SELECT media_file_id, ref, format, language, forced, sdh, grade FROM subtitle "
-                             "WHERE item_id=? AND kind='external' ORDER BY language, ref", (item_id,))
-    return [{"id": f"{r['media_file_id']}:{r['ref']}", "file": r["ref"], "language": r["language"],
-             "forced": bool(r["forced"]), "sdh": bool(r["sdh"]), "grade": r["grade"]}
-            for r in rows if (r["format"] or "") in ("srt", "ass", "ssa", "vtt")]
+    """Text subtitles that can be drawn over the video: external files next to it, and embedded
+    tracks Curatarr has copied out."""
+    rows = await db.fetchall("SELECT media_file_id, kind, ref, format, language, forced, sdh, score, cache_path FROM subtitle "
+                             "WHERE item_id=? ORDER BY kind DESC, language, ref", (item_id,))
+    out = []
+    for r in rows:
+        if r["kind"] == "external" and (r["format"] or "") in ("srt", "ass", "ssa", "vtt"):
+            out.append({"id": f"{r['media_file_id']}:{r['ref']}", "file": r["ref"], "language": r["language"],
+                        "forced": bool(r["forced"]), "sdh": bool(r["sdh"]), "score": r["score"], "kind": "external"})
+        elif r["kind"] == "embedded" and r["cache_path"]:
+            label = f"Embedded {(r['language'] or '??').upper()}{' forced' if r['forced'] else ''}{' SDH' if r['sdh'] else ''} (track {int(r['ref']) + 1})"
+            out.append({"id": f"{r['media_file_id']}:emb:{r['ref']}", "file": label, "language": r["language"],
+                        "forced": bool(r["forced"]), "sdh": bool(r["sdh"]), "score": r["score"], "kind": "embedded"})
+    return out
 
 
 async def subtitle_cues(item_id: int, source: str) -> list[dict]:
@@ -267,15 +275,22 @@ async def subtitle_cues(item_id: int, source: str) -> list[dict]:
     from .paths import map_path
 
     file_id, _, name = source.partition(":")
-    known = await db.fetchone("SELECT 1 FROM subtitle WHERE media_file_id=? AND item_id=? AND kind='external' AND ref=?",
-                              (int(file_id), item_id, name))
-    row = await db.fetchone("SELECT local_path, plex_path FROM media_file WHERE id=? AND item_id=?", (int(file_id), item_id))
-    if not known or not row:
-        raise LookupError("Subtitle not found")
-    local = row.get("local_path") or map_path(row["plex_path"], await db.get_setting("path_mappings"))
-    if not local:
-        raise LookupError("The video is not reachable inside the container")
-    path = Path(local).parent / name
+    if name.startswith("emb:"):
+        sub = await db.fetchone("SELECT cache_path FROM subtitle WHERE media_file_id=? AND item_id=? AND kind='embedded' AND ref=?",
+                                (int(file_id), item_id, name[4:]))
+        if not sub or not sub["cache_path"] or not Path(sub["cache_path"]).exists():
+            raise LookupError("This embedded subtitle has not been read yet")
+        path = Path(sub["cache_path"])
+    else:
+        known = await db.fetchone("SELECT 1 FROM subtitle WHERE media_file_id=? AND item_id=? AND kind='external' AND ref=?",
+                                  (int(file_id), item_id, name))
+        row = await db.fetchone("SELECT local_path, plex_path FROM media_file WHERE id=? AND item_id=?", (int(file_id), item_id))
+        if not known or not row:
+            raise LookupError("Subtitle not found")
+        local = row.get("local_path") or map_path(row["plex_path"], await db.get_setting("path_mappings"))
+        if not local:
+            raise LookupError("The video is not reachable inside the container")
+        path = Path(local).parent / name
     raw = path.read_bytes()
     try:
         text = raw.decode("utf-8-sig")

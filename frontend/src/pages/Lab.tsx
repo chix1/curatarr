@@ -350,6 +350,15 @@ function PlayerTest({ itemId, initialSource, initialAt }: { itemId: number; init
             style={{ textShadow: '0 0 4px #000, 0 0 2px #000' }} />
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+          <button onClick={() => start(mode, started ? 0 : initialAt ?? 0)} className="flex items-center gap-1.5 rounded-md bg-amber-500 px-3 py-1 font-medium text-zinc-950 hover:bg-amber-400">
+            <Play size={14} />{started ? 'Restart' : 'Play'}
+          </button>
+          {started && (
+            <button onClick={() => { stop(); setStarted(null); videoRef.current?.removeAttribute('src') }} className="flex items-center gap-1.5 rounded-md border border-zinc-700 px-3 py-1 text-zinc-300 hover:border-zinc-500">
+              <Square size={14} />Stop
+            </button>
+          )}
+          <span className="mx-1 h-5 w-px bg-zinc-800" />
           {[-60, -10, 10, 60, 600].map((d) => (
             <button key={d} onClick={() => jump(d)} className="rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-zinc-300 hover:border-zinc-600">
               {d > 0 ? '+' : '−'}{Math.abs(d) >= 60 ? `${Math.abs(d) / 60} min` : `${Math.abs(d)} s`}
@@ -360,6 +369,11 @@ function PlayerTest({ itemId, initialSource, initialAt }: { itemId: number; init
           </button>
           <span className="ml-auto font-mono text-zinc-400">{fmt(now)} / {fmt(streamDuration ?? NaN)}</span>
         </div>
+        {note && <p className="mt-2 text-xs text-amber-400">{note}</p>}
+        {error && <p className="mt-2 text-sm text-red-400">{error}</p>}
+        {diag.length > 0 && (
+          <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap rounded-md bg-zinc-950 p-2 font-mono text-[11px] text-zinc-400 select-all">{diag.join('\n\n')}</pre>
+        )}
         <div className="mt-4 flex flex-wrap items-center gap-3 text-sm">
           <select value={source} onChange={(e) => setSource(e.target.value)} className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-zinc-200">
             <option value="test">Test timecodes</option>
@@ -387,21 +401,6 @@ function PlayerTest({ itemId, initialSource, initialAt }: { itemId: number; init
             <input type="checkbox" checked={hevc} disabled={!hevcSupported} onChange={(e) => setHevc(e.target.checked)} className="accent-amber-500" />
             Allow HEVC {hevcSupported ? '(this browser can decode it)' : '(not supported in this browser)'}
           </label>
-          <div className="mt-3 flex gap-2">
-            <button onClick={() => start(mode, started ? 0 : initialAt ?? 0)} className="flex items-center gap-1.5 rounded-md bg-amber-500 px-3 py-1.5 font-medium text-zinc-950 hover:bg-amber-400">
-              <Play size={14} />{started ? 'Restart' : 'Play'}
-            </button>
-            {started && (
-              <button onClick={() => { stop(); setStarted(null); videoRef.current?.removeAttribute('src') }} className="flex items-center gap-1.5 rounded-md border border-zinc-700 px-3 py-1.5 text-zinc-300 hover:border-zinc-500">
-                <Square size={14} />Stop
-              </button>
-            )}
-          </div>
-          {note && <p className="mt-3 text-xs text-amber-400">{note}</p>}
-          {error && <p className="mt-3 text-red-400">{error}</p>}
-          {diag.length > 0 && (
-            <pre className="mt-3 max-h-48 overflow-auto whitespace-pre-wrap rounded-md bg-zinc-950 p-2 font-mono text-[11px] text-zinc-400 select-all">{diag.join('\n\n')}</pre>
-          )}
         </div>
 
         {started && (

@@ -160,6 +160,7 @@ DEFAULT_SETTINGS = {
     "scan_workers": 2,
     "plex_excluded_sections": [],      # Plex library keys left out of curation
     "verify_batch_size": 300,          # files checked against the disk per "Verify a batch" run
+    "embedded_batch_size": 20,         # files whose embedded subtitles are read per nightly batch
 }
 
 _db: aiosqlite.Connection | None = None
@@ -177,6 +178,7 @@ async def connect() -> aiosqlite.Connection:
     await _migrate(_db)
     from . import subtitles
     await _db.executescript(subtitles.SCHEMA)
+    await subtitles.migrate(_db)
     # Jobs that were running when the container stopped cannot still be running.
     await _db.execute("UPDATE job SET status='failed', message='Interrupted by restart', "
                       "finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE status IN ('queued','running','paused')")

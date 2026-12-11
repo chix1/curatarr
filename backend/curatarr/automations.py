@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS automation (
 
 
 def _job_types():
-    from . import fixes, library, muxarr, plexmedia, scanner, subtitles
+    from . import bazarr, fixes, library, muxarr, plexmedia, scanner, subtitles
     return {
         "sync": {"label": "Library sync", "touches_disks": False,
                  "description": "Read Plex, Radarr and Sonarr through their APIs. Only new or changed files are read.",
@@ -58,6 +58,12 @@ def _job_types():
         "subtitles_all": {"label": "Analyse all subtitles again", "touches_disks": True,
                           "description": "Read and grade every external subtitle. Wakes all disks.",
                           "run": lambda job: subtitles.analyse(job, mode="all")},
+        "bazarr_locks": {"label": "Check Bazarr locks", "touches_disks": False,
+                         "description": "Make sure titles locked by Curatarr still have no language profile in Bazarr; put the lock back if not.",
+                         "run": lambda job: bazarr.verify_locks(job)},
+        "subtitles_embedded": {"label": "Read embedded subtitles (batch)", "touches_disks": True,
+                               "description": "Copy out and grade the embedded text subtitles of a batch of files. Reads each whole video file once.",
+                               "run": lambda job: subtitles.read_embedded_job(job)},
         "verify": {"label": "Verify all files", "touches_disks": True,
                    "description": "Check every file and folder on disk. Wakes all disks.",
                    "run": lambda job: scanner.scan(job, mode="verify", retry_missing=True)},
@@ -76,6 +82,8 @@ DEFAULTS = [
     ("Verify all files", "verify", {"type": "weekly", "days": [6], "time": "03:00"}, 0),
     ("Verify a batch against the files", "verify_batch", {"type": "daily", "time": "02:30"}, 1),
     ("Analyse subtitles", "subtitles", {"type": "daily", "time": "03:30"}, 1),
+    ("Read embedded subtitles", "subtitles_embedded", {"type": "daily", "time": "01:30"}, 0),
+    ("Check Bazarr locks", "bazarr_locks", {"type": "interval", "hours": 1}, 1),
     ("Muxarr: pick up processed files", "muxarr_pickup", {"type": "interval", "hours": 1}, 1),
 ]
 

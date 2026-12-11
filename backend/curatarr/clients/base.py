@@ -33,13 +33,13 @@ class ServiceClient:
     def params(self, params):
         return params
 
-    async def request(self, method, path, *, params=None, json=None, timeout=30.0,
+    async def request(self, method, path, *, params=None, json=None, data=None, timeout=30.0,
                       log=False, item_id=None, job_id=None, describe=None):
         url = self.base + path
         started = time.monotonic()
         try:
             async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
-                resp = await client.request(method, url, params=self.params(params), json=json,
+                resp = await client.request(method, url, params=self.params(params), json=json, data=data,
                                             headers=self.headers())
         except httpx.HTTPError as exc:
             await events.log(self.kind, f"{describe or method + ' ' + path} – could not reach {self.name}: {exc}",

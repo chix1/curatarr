@@ -77,12 +77,20 @@ Curatarr's settings.
 - [x] **Player lab**: play any title from Plex in the browser the way Plex Web does (direct stream or transcode,
   the Plex token stays in Curatarr), with Curatarr's own subtitle drawn on top on every frame; measures start
   and seek times. The base for the subtitle review page.
-- [x] **Subtitle inventory and grades** (read only): every external text subtitle is read and graded A–F from
-  what is in it (wrong language, broken characters, ads, text written without å/ä/ö or with it missing in words,
-  OCR errors, missing spaces, unknown words against Swedish and English word lists, broken times, running past
-  the end of the video with a framerate hint, hearing-impaired tags), with examples that open the player lab at
-  that line. A Subtitles page with counts and filters, and a Subtitles tab per title. Runs daily for new and
-  changed titles only.
+- [x] **Subtitle inventory and scores**: every subtitle, external and embedded, is read and scored 0–100 (green,
+  yellow, orange, red) from what is in it: wrong language, broken characters, ads, Swedish text without å/ä/ö or with
+  it missing in words, OCR errors, missing spaces, broken times, running past the end of the video with a framerate
+  hint, hearing-impaired tags. Words missing from the word lists are shown but don't lower the score (names and
+  made-up words count too). Embedded text tracks are copied out with ffmpeg on request or in small nightly batches.
+  A Subtitles page with counts and filters, and a Subtitles tab per title with a row per track, details on demand,
+  and a link that opens the player lab at a line.
+- [x] **Approve and lock**: approving a movie's subtitle locks the movie in Bazarr (no language profile, so Bazarr
+  neither searches nor upgrades); series can be locked as a whole. Curatarr remembers the old profile for unlocking
+  and checks every hour that locks are still in place.
+- [x] **Bazarr per title**: what Bazarr knows and why it will or won't replace a subtitle, its history with scores,
+  automatic search per language, and manual search with Bazarr's scores and matches, then download.
+- [ ] **Subtitle fixes and test bench**: run subcleaner, Subtitle Edit and Bazarr's mods on a copy, compare tools on
+  your own subtitles, show before/after and save only what you accept
 - [ ] **Deep HDR read** for HDR files only: HDR10+ dynamic metadata, MaxCLL/MaxFALL, mastering display,
   Dolby Vision FEL/MEL and CM version
 - [ ] **3. Subtitles via Bazarr**: search and pick manually, download missing, sync, Bazarr mods for

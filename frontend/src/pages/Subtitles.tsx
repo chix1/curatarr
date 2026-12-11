@@ -4,12 +4,13 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import clsx from 'clsx'
 import { Captions, Play, Search } from 'lucide-react'
 import { api } from '../lib/api'
-import { ISSUE_ORDER, issueText, type SubListItem, type SubOverview } from '../lib/subs'
-import { GradeBadge } from '../components/SubtitleGrade'
+import { ISSUE_ORDER, issueText, type Band, type SubListItem, type SubOverview } from '../lib/subs'
+import { ScorePill } from '../components/SubtitleGrade'
 
 export default function Subtitles() {
   const [params, setParams] = useSearchParams()
-  const grade = params.get('grade') ?? 'CDF'
+  const band = params.get('band') ?? 'yellow,orange,red'
+  const approvedOnly = params.get('approved') === '1'
   const issue = params.get('issue') ?? ''
   const language = params.get('lang') ?? ''
   const auto = params.get('auto') === '1'
@@ -23,16 +24,16 @@ export default function Subtitles() {
 
   const ov = useQuery({ queryKey: ['subs-overview'], queryFn: () => api<SubOverview>('/subtitles/overview') })
   const list = useQuery({
-    queryKey: ['subs', grade, issue, language, auto, q, limit],
+    queryKey: ['subs', band, issue, language, auto, approvedOnly, q, limit],
     queryFn: () => api<{ total: number; items: SubListItem[] }>(
-      `/subtitles?grade=${grade}&issue=${issue}&language=${language}&q=${encodeURIComponent(q)}&limit=${limit}${auto ? '&auto=1' : ''}`),
+      `/subtitles?band=${band}&issue=${issue}&language=${language}&q=${encodeURIComponent(q)}&limit=${limit}${auto ? '&auto=true' : ''}${approvedOnly ? '&approved=true' : ''}`),
   })
   const analyse = useMutation({ mutationFn: () => api('/subtitles/analyse', { method: 'POST' }) })
 
   const o = ov.data
-  const g = o?.grades ?? {}
-  const good = (g.A ?? 0) + (g.B ?? 0)
-  const review = (g.C ?? 0) + (g.D ?? 0) + (g.F ?? 0)
+  const g = o?.bands ?? ({} as Record<Band, number>)
+  const review = (g.yellow ?? 0) + (g.orange ?? 0) + (g.red ?? 0)
+  const ALL = 'green,yellow,orange,red'
   const labels = o?.labels ?? {}
 
   return (
@@ -49,20 +50,22 @@ export default function Subtitles() {
         <p className="mt-2 text-sm text-amber-400">Word lists are missing in this container; spelling and language checks are skipped.</p>
       )}
 
-      <div className="mt-5 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-        <Tile label="Good (A–B)" value={good} tone="good" active={grade === 'AB' && !auto} onClick={() => set({ grade: 'AB', auto: null, issue: null })} />
-        <Tile label="Fixable automatically" value={o?.auto_fixable} active={auto} onClick={() => set({ auto: '1', grade: 'ABCDF', issue: null })} />
-        <Tile label="To review (C–F)" value={review} tone="warn" active={grade === 'CDF' && !auto && !issue} onClick={() => set({ grade: null, auto: null, issue: null })} />
+      <div className="mt-5 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
+        <Tile label="Good (90+)" value={g.green} tone="good" active={band === 'green' && !auto && !approvedOnly} onClick={() => set({ band: 'green', auto: null, issue: null, approved: null })} />
+        <Tile label="Fixable automatically" value={o?.auto_fixable} active={auto} onClick={() => set({ auto: '1', band: ALL, issue: null, approved: null })} />
+        <Tile label="To review (below 90)" value={review} tone="warn" active={band === 'yellow,orange,red' && !auto && !issue && !approvedOnly} onClick={() => set({ band: null, auto: null, issue: null, approved: null })} />
+        <Tile label="Approved" value={o?.approved} tone="good" active={approvedOnly} onClick={() => set({ approved: '1', band: ALL, auto: null, issue: null })} />
         {Object.entries(o?.missing ?? {}).map(([l, n]) => (
           <Tile key={l} label={`Missing ${l.toUpperCase()}`} value={n} tone={n ? 'bad' : 'good'} />
         ))}
-        <Tile label="Not read yet" value={o?.files_pending} hint="files" />
+        <Tile label="Not read yet" value={(o?.files_pending ?? 0) + (o?.embedded_unread ?? 0)} hint="files / embedded" />
       </div>
 
       <div className="mt-5 flex flex-wrap items-center gap-1.5">
-        {['A', 'B', 'C', 'D', 'F'].map((x) => (
-          <Chip key={x} active={grade.includes(x) && grade.length === 1} onClick={() => set({ grade: grade === x ? null : x, auto: null })}>
-            {x} <span className="text-zinc-500">{g[x] ?? 0}</span>
+        {([['green', '90+'], ['yellow', '75–89'], ['orange', '50–74'], ['red', 'below 50']] as [Band, string][]).map(([b, label]) => (
+          <Chip key={b} active={band === b} onClick={() => set({ band: band === b ? null : b, auto: null, approved: null })}>
+            <span className={`mr-1 inline-block h-2 w-2 rounded-full ${b === 'green' ? 'bg-emerald-400' : b === 'yellow' ? 'bg-yellow-400' : b === 'orange' ? 'bg-orange-400' : 'bg-red-400'}`} />
+            {label} <span className="text-zinc-500">{g[b] ?? 0}</span>
           </Chip>
         ))}
         <span className="mx-1 h-4 w-px bg-zinc-800" />
@@ -71,7 +74,7 @@ export default function Subtitles() {
         ))}
         <span className="mx-1 h-4 w-px bg-zinc-800" />
         {ISSUE_ORDER.filter((c) => o?.issues[c]).map((c) => (
-          <Chip key={c} active={issue === c} onClick={() => set({ issue: issue === c ? null : c, grade: issue === c ? null : 'ABCDF', auto: null })}>
+          <Chip key={c} active={issue === c} onClick={() => set({ issue: issue === c ? null : c, band: issue === c ? null : ALL, auto: null, approved: null })}>
             {labels[c] ?? c} <span className="text-zinc-500">{o?.issues[c]}</span>
           </Chip>
         ))}
@@ -99,10 +102,10 @@ function Row({ s, labels }: { s: SubListItem; labels: Record<string, string> }) 
   const name = s.item_kind === 'episode'
     ? `${s.parent_title ?? ''} · S${String(s.season).padStart(2, '0')}E${String(s.episode).padStart(2, '0')} ${s.title}`
     : `${s.title}${s.year ? ` (${s.year})` : ''}`
-  const shown = s.issues.filter((i) => i.severity !== 'info' || s.issues.length === 1)
+  const shown = s.issues.filter((i) => i.severity !== 'info')
   return (
     <Link to={`/item/${s.item_id}?tab=subtitles`} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-4 px-1 py-2.5 hover:bg-zinc-900/60">
-      <GradeBadge grade={s.status === 'error' ? 'F' : s.grade} after={s.grade_after} />
+      <ScorePill score={s.status === 'ok' ? s.score : null} after={s.score_after} />
       <div className="min-w-0">
         <div className="truncate text-sm text-zinc-100">{name}</div>
         <div className="truncate text-xs text-zinc-500">
@@ -113,6 +116,8 @@ function Row({ s, labels }: { s: SubListItem; labels: Record<string, string> }) 
         <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-300">{s.language ?? '??'}</span>
         {s.forced && <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-400">forced</span>}
         {s.sdh && <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-400">sdh</span>}
+        {s.kind === 'embedded' && <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-400">embedded</span>}
+        {s.approved_at && <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-300">approved</span>}
       </div>
     </Link>
   )

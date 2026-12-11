@@ -108,7 +108,7 @@ export default function Detail() {
         {current === 'overview' && <Overview item={item} />}
         {current === 'files' && item.files.map((f) => <MediaInfo key={f.id} file={f} languages={item.languages} itemId={item.id} />)}
         {current === 'episodes' && <Episodes episodes={item.episodes ?? []} languages={item.languages} />}
-        {current === 'subtitles' && <SubtitleTracks itemId={item.id} />}
+        {current === 'subtitles' && <SubtitleTracks itemId={item.id} kind={item.kind} languages={item.languages} subLangs={file?.sub_langs} />}
         {current === 'replace' && <Replace itemId={item.id} kind={item.kind} />}
         {current === 'activity' && <ItemActivity id={item.id} />}
       </div>
