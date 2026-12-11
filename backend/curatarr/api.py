@@ -110,8 +110,7 @@ async def create_connection(body: dict = Body()):
     await events.log(conn["kind"], f"Added connection {conn['name']} ({conn['url']}) – {result['message']}",
                      level="success" if result["status"] == "ok" else "warning")
     events.connections_changed()
-    if conn["kind"] == "plex" and result["status"] == "ok":
-        await jobs.start("sync", "Library sync", library.full_sync)
+    await _after_connection_change(conn["kind"], result)
     return _public(await db.fetchone("SELECT * FROM connection WHERE id=?", (cid,)))
 
 
@@ -132,7 +131,17 @@ async def update_connection(cid: int, body: dict = Body()):
     await events.log(current["kind"], f"Updated connection {merged['name']} – {result['message']}",
                      level="success" if result["status"] == "ok" else "warning")
     events.connections_changed()
+    await _after_connection_change(current["kind"], result)
     return _public(merged)
+
+
+async def _after_connection_change(kind, result):
+    if result["status"] != "ok":
+        return
+    if kind == "plex":
+        await jobs.start("sync", "Library sync", library.full_sync)
+    elif kind in ("radarr", "sonarr"):
+        await jobs.start("link", "Link Radarr/Sonarr", library.link_job)
 
 
 @router.post("/connections/{cid}/test")
@@ -166,9 +175,16 @@ async def get_settings():
     return await db.all_settings()
 
 
+@router.get("/settings/detect-mappings")
+async def detect_mappings():
+    from . import pathdetect
+    return await pathdetect.detect()
+
+
 @router.put("/settings")
 async def put_settings(body: dict = Body()):
     allowed = set(db.DEFAULT_SETTINGS)
+    before = await db.all_settings()
     for key, value in body.items():
         if key not in allowed:
             raise HTTPException(422, f"Unknown setting {key}")
@@ -178,9 +194,12 @@ async def put_settings(body: dict = Body()):
         if key == "subtitle_languages":
             value = [v.strip().lower() for v in value if v.strip()]
         await db.set_setting(key, value)
+    after = await db.all_settings()
     await events.log("curatarr", "Settings saved: " + ", ".join(body), level="success")
     events.publish("settings", {})
-    return await db.all_settings()
+    if after["path_mappings"] != before["path_mappings"] and after["path_mappings"]:
+        await jobs.start("scan", "File scan", scanner.scan)
+    return after
 
 
 # ---------------------------------------------------------------- library

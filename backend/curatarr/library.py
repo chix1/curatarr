@@ -176,6 +176,12 @@ async def sync_arr(job: jobs.Job):
                       level="success")
 
 
+async def link_job(job: jobs.Job):
+    await sync_arr(job)
+    events.library_changed()
+    return "Linked to Radarr/Sonarr"
+
+
 async def full_sync(job: jobs.Job):
     global _sync_counter
     row = await db.fetchone("SELECT coalesce(max(seen_sync),0)+1 AS n FROM item")

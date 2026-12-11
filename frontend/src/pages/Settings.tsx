@@ -138,6 +138,10 @@ function LibrarySettings() {
   const [langs, setLangs] = useState('')
   useEffect(() => { if (data) { setForm(data); setLangs(data.subtitle_languages.join(', ')) } }, [data])
   const save = useMutation({ mutationFn: (s: Partial<Settings>) => api('/settings', { method: 'PUT', json: s }) })
+  const detect = useMutation({
+    mutationFn: () => api<{ mappings: { from: string; to: string }[]; checked: number; resolved: number }>('/settings/detect-mappings'),
+    onSuccess: (r) => { if (r.mappings.length && form) setForm({ ...form, path_mappings: r.mappings }) },
+  })
   if (!form) return null
   const set = (patch: Partial<Settings>) => setForm({ ...form, ...patch })
   const dirty = JSON.stringify({ ...form, subtitle_languages: langs.split(',').map((l) => l.trim()).filter(Boolean) }) !== JSON.stringify(data)
@@ -158,8 +162,15 @@ function LibrarySettings() {
                 <button onClick={() => set({ path_mappings: form.path_mappings.filter((_, j) => j !== i) })} className="p-2 text-zinc-500 hover:text-red-400"><Trash2 size={15} /></button>
               </div>
             ))}
-            <button onClick={() => set({ path_mappings: [...form.path_mappings, { from: '', to: '/media' }] })}
-              className="inline-flex items-center gap-1 text-sm text-amber-400 hover:text-amber-300"><Plus size={15} />Add mapping</button>
+            <div className="flex flex-wrap items-center gap-4">
+              <button onClick={() => detect.mutate()} disabled={detect.isPending}
+                className="inline-flex items-center gap-1 text-sm text-amber-400 hover:text-amber-300"><ScanLine size={15} />{detect.isPending ? 'Looking…' : 'Detect automatically'}</button>
+              <button onClick={() => set({ path_mappings: [...form.path_mappings, { from: '', to: '/media' }] })}
+                className="inline-flex items-center gap-1 text-sm text-zinc-400 hover:text-zinc-200"><Plus size={15} />Add manually</button>
+              {detect.data && (detect.data.mappings.length
+                ? <span className="text-sm text-emerald-400">Found {detect.data.resolved} of {detect.data.checked} sampled files – check and save</span>
+                : <span className="text-sm text-red-300">No files found under /media. Check the Media path in the container settings.</span>)}
+            </div>
           </div>
         </div>
         <div className="grid gap-4 sm:grid-cols-3">

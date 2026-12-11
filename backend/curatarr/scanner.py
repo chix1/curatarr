@@ -163,6 +163,17 @@ def _langs_col(subtitles, sidecars):
 
 async def scan(job: jobs.Job, *, item_ids=None, force=False):
     mappings = await db.get_setting("path_mappings")
+    if not mappings and not item_ids:
+        from . import pathdetect
+        await job.message("Looking for your media under /media")
+        found = await pathdetect.detect()
+        if found["mappings"]:
+            mappings = found["mappings"]
+            await db.set_setting("path_mappings", mappings)
+            events.publish("settings", {})
+            await job.log("curatarr", "Detected path mapping automatically: " + ", ".join(
+                f"{m['from']} → {m['to']}" for m in mappings)
+                + f" ({found['resolved']} of {found['checked']} sampled files found)", level="success")
     workers = max(1, int(await db.get_setting("scan_workers") or 2))
     sql = "SELECT * FROM media_file"
     params: tuple = ()

@@ -78,6 +78,13 @@ def _debounce(pending, key, coro, delay=3.0):
 async def scheduler():
     """Run a full sync on startup (once Plex is configured) and then on the configured interval."""
     await asyncio.sleep(5)
+    # Linking is one cheap request per Radarr/Sonarr, so refresh it on every start.
+    if await library.connections("radarr") or await library.connections("sonarr"):
+        await jobs.start("link", "Link Radarr/Sonarr", library.link_job)
+    # Files imported but never reachable: try to find the path mapping on our own.
+    if not await db.get_setting("path_mappings") and await db.fetchone("SELECT 1 FROM media_file LIMIT 1"):
+        from . import scanner
+        await jobs.start("scan", "File scan", scanner.scan)
     while True:
         hours = max(float(await db.get_setting("sync_interval_hours") or 6), 0.25)
         last = await db.fetchone("SELECT (julianday('now') - julianday(max(started_at))) * 24 AS age "
