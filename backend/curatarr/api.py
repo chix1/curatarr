@@ -1,0 +1,428 @@
+"""HTTP API. The UI only uses these endpoints, so everything it shows is also scriptable."""
+import asyncio
+import hashlib
+import json
+
+from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi.responses import Response, StreamingResponse
+
+from . import __version__, db, events, jobs, library, scanner
+from .clients import KINDS, ServiceError, client_for
+from .db import CONFIG_DIR
+
+router = APIRouter(prefix="/api")
+POSTER_CACHE = CONFIG_DIR / "cache" / "images"
+
+
+# ---------------------------------------------------------------- live events
+
+@router.get("/events")
+async def stream(request: Request):
+    q = events.subscribe()
+
+    async def gen():
+        try:
+            yield "retry: 3000\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    msg = await asyncio.wait_for(q.get(), timeout=20)
+                    yield f"event: {msg['event']}\ndata: {json.dumps(msg['data'], default=str)}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keep-alive\n\n"
+        finally:
+            events.unsubscribe(q)
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@router.get("/status")
+async def status():
+    conns = await db.fetchall("SELECT kind, name, status FROM connection WHERE enabled=1")
+    running = await db.fetchall("SELECT * FROM job WHERE status='running' ORDER BY id")
+    return {"version": __version__, "connections": conns, "running": running,
+            "configured": any(c["kind"] == "plex" for c in conns)}
+
+
+# ---------------------------------------------------------------- connections
+
+def _public(conn: dict) -> dict:
+    key = conn.get("api_key") or ""
+    return {**conn, "api_key": None, "has_key": bool(key), "key_hint": ("…" + key[-4:]) if len(key) > 8 else ""}
+
+
+@router.get("/connections")
+async def list_connections():
+    return [_public(c) for c in await db.fetchall("SELECT * FROM connection ORDER BY kind, id")]
+
+
+def _validate(body: dict, partial=False) -> dict:
+    out = {}
+    if not partial or "kind" in body:
+        if body.get("kind") not in KINDS:
+            raise HTTPException(422, f"kind must be one of {', '.join(KINDS)}")
+        out["kind"] = body["kind"]
+    if not partial or "url" in body:
+        url = (body.get("url") or "").strip().rstrip("/")
+        if not url.startswith(("http://", "https://")):
+            raise HTTPException(422, "URL must start with http:// or https://")
+        out["url"] = url
+    if "name" in body or not partial:
+        out["name"] = (body.get("name") or "").strip() or (body.get("kind") or "").capitalize()
+    if body.get("api_key"):
+        out["api_key"] = body["api_key"].strip()
+    if "enabled" in body:
+        out["enabled"] = int(bool(body["enabled"]))
+    return out
+
+
+async def _test(conn: dict) -> dict:
+    try:
+        version = await client_for(conn).test()
+        result = {"status": "ok", "message": version}
+    except ServiceError as exc:
+        result = {"status": "error", "message": str(exc)}
+    except Exception as exc:  # noqa: BLE001
+        result = {"status": "error", "message": f"{type(exc).__name__}: {exc}"}
+    return result
+
+
+@router.post("/connections/test")
+async def test_unsaved(body: dict = Body()):
+    conn = _validate(body)
+    if not conn.get("api_key") and body.get("id"):
+        saved = await db.fetchone("SELECT api_key FROM connection WHERE id=?", (body["id"],))
+        conn["api_key"] = saved["api_key"] if saved else ""
+    return await _test(conn)
+
+
+@router.post("/connections")
+async def create_connection(body: dict = Body()):
+    conn = _validate(body)
+    result = await _test(conn)
+    cid = await db.execute(
+        "INSERT INTO connection(kind,name,url,api_key,enabled,status,status_message,checked_at) "
+        "VALUES (?,?,?,?,?,?,?,datetime('now'))",
+        (conn["kind"], conn["name"], conn["url"], conn.get("api_key", ""), conn.get("enabled", 1),
+         result["status"], result["message"]))
+    await events.log(conn["kind"], f"Added connection {conn['name']} ({conn['url']}) – {result['message']}",
+                     level="success" if result["status"] == "ok" else "warning")
+    events.connections_changed()
+    if conn["kind"] == "plex" and result["status"] == "ok":
+        await jobs.start("sync", "Library sync", library.full_sync)
+    return _public(await db.fetchone("SELECT * FROM connection WHERE id=?", (cid,)))
+
+
+@router.put("/connections/{cid}")
+async def update_connection(cid: int, body: dict = Body()):
+    current = await db.fetchone("SELECT * FROM connection WHERE id=?", (cid,))
+    if not current:
+        raise HTTPException(404, "Connection not found")
+    changes = _validate({**body, "kind": current["kind"]}, partial=True)
+    changes.pop("kind", None)
+    merged = {**current, **changes}
+    result = await _test(merged)
+    merged.update(status=result["status"], status_message=result["message"])
+    await db.execute("UPDATE connection SET name=?, url=?, api_key=?, enabled=?, status=?, status_message=?, "
+                     "checked_at=datetime('now') WHERE id=?",
+                     (merged["name"], merged["url"], merged["api_key"], merged["enabled"], merged["status"],
+                      merged["status_message"], cid))
+    await events.log(current["kind"], f"Updated connection {merged['name']} – {result['message']}",
+                     level="success" if result["status"] == "ok" else "warning")
+    events.connections_changed()
+    return _public(merged)
+
+
+@router.post("/connections/{cid}/test")
+async def test_connection(cid: int):
+    conn = await db.fetchone("SELECT * FROM connection WHERE id=?", (cid,))
+    if not conn:
+        raise HTTPException(404, "Connection not found")
+    result = await _test(conn)
+    await db.execute("UPDATE connection SET status=?, status_message=?, checked_at=datetime('now') WHERE id=?",
+                     (result["status"], result["message"], cid))
+    await events.log(conn["kind"], f"Tested {conn['name']}: {result['message']}",
+                     level="success" if result["status"] == "ok" else "error")
+    events.connections_changed()
+    return result
+
+
+@router.delete("/connections/{cid}")
+async def delete_connection(cid: int):
+    conn = await db.fetchone("SELECT * FROM connection WHERE id=?", (cid,))
+    if conn:
+        await db.execute("DELETE FROM connection WHERE id=?", (cid,))
+        await events.log(conn["kind"], f"Removed connection {conn['name']}", level="warning")
+        events.connections_changed()
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- settings
+
+@router.get("/settings")
+async def get_settings():
+    return await db.all_settings()
+
+
+@router.put("/settings")
+async def put_settings(body: dict = Body()):
+    allowed = set(db.DEFAULT_SETTINGS)
+    for key, value in body.items():
+        if key not in allowed:
+            raise HTTPException(422, f"Unknown setting {key}")
+        if key == "path_mappings":
+            value = [{"from": m["from"].strip(), "to": m["to"].strip()} for m in value
+                     if m.get("from", "").strip() and m.get("to", "").strip()]
+        if key == "subtitle_languages":
+            value = [v.strip().lower() for v in value if v.strip()]
+        await db.set_setting(key, value)
+    await events.log("curatarr", "Settings saved: " + ", ".join(body), level="success")
+    events.publish("settings", {})
+    return await db.all_settings()
+
+
+# ---------------------------------------------------------------- library
+
+def _decode(row: dict, *keys):
+    for k in keys:
+        if k in row and isinstance(row[k], str):
+            row[k] = json.loads(row[k]) if row[k] else None
+    return row
+
+
+def _missing_condition(langs, alias="mf"):
+    if not langs:
+        return "0"
+    parts = [f"instr({alias}.sub_langs, ',{l},')=0" for l in langs if l.isalpha()]
+    return "(" + " OR ".join(parts) + ")" if parts else "0"
+
+
+FILTERS = {
+    "missing_subs": "missing_subs>0", "not_scanned": "not_scanned>0", "hdr": "hdr>0", "av1": "av1>0",
+    "not_av1": "av1=0", "plex_unmatched": "plex_matched=0", "no_arr": "arr_id IS NULL",
+    "unmonitored": "arr_monitored=0",
+}
+
+
+@router.get("/items")
+async def list_items(kind: str = "movie", q: str = "", filter: str = "", sort: str = "title",
+                     desc: bool = False, offset: int = Query(0, ge=0), limit: int = Query(60, ge=1, le=500)):
+    if kind not in ("movie", "show"):
+        raise HTTPException(422, "kind must be movie or show")
+    langs = await db.get_setting("subtitle_languages") or []
+    missing = _missing_condition(langs)
+    if kind == "movie":
+        base = f"""
+            SELECT i.id, i.kind, i.title, i.year, i.plex_thumb, i.plex_matched, i.arr_id, i.arr_monitored,
+                   i.arr_quality, i.added_at, mf.video, mf.sub_langs, mf.probe_status, mf.size AS size,
+                   mf.container, (SELECT count(*) FROM media_file x WHERE x.item_id=i.id) AS file_count,
+                   CASE WHEN mf.id IS NULL THEN 0 ELSE {missing} END AS missing_subs,
+                   CASE WHEN mf.probe_status IS NULL OR mf.probe_status<>'ok' THEN 1 ELSE 0 END AS not_scanned,
+                   CASE WHEN json_extract(mf.video,'$.hdr') IS NOT NULL THEN 1 ELSE 0 END AS hdr,
+                   CASE WHEN json_extract(mf.video,'$.codec')='av1' THEN 1 ELSE 0 END AS av1
+            FROM item i
+            LEFT JOIN media_file mf ON mf.id=(SELECT min(id) FROM media_file WHERE item_id=i.id)
+            WHERE i.kind='movie'"""
+    else:
+        base = f"""
+            SELECT i.id, i.kind, i.title, i.year, i.plex_thumb, i.plex_matched, i.arr_id, i.arr_monitored,
+                   i.added_at, NULL AS video, NULL AS sub_langs, NULL AS probe_status,
+                   (SELECT coalesce(sum(mf.size),0) FROM item e JOIN media_file mf ON mf.item_id=e.id
+                     WHERE e.parent_id=i.id) AS size,
+                   (SELECT count(*) FROM item e WHERE e.parent_id=i.id) AS episode_count,
+                   (SELECT count(*) FROM item e JOIN media_file mf ON mf.item_id=e.id
+                     WHERE e.parent_id=i.id AND {missing}) AS missing_subs,
+                   (SELECT count(*) FROM item e JOIN media_file mf ON mf.item_id=e.id
+                     WHERE e.parent_id=i.id AND (mf.probe_status IS NULL OR mf.probe_status<>'ok')) AS not_scanned,
+                   (SELECT count(*) FROM item e JOIN media_file mf ON mf.item_id=e.id
+                     WHERE e.parent_id=i.id AND json_extract(mf.video,'$.hdr') IS NOT NULL) AS hdr,
+                   (SELECT count(*) FROM item e JOIN media_file mf ON mf.item_id=e.id
+                     WHERE e.parent_id=i.id AND json_extract(mf.video,'$.codec')='av1') AS av1
+            FROM item i WHERE i.kind='show'"""
+    where, params = [], []
+    if q:
+        where.append("title LIKE ?")
+        params.append(f"%{q}%")
+    for f in [f for f in filter.split(",") if f]:
+        if f not in FILTERS:
+            raise HTTPException(422, f"Unknown filter {f}")
+        where.append(FILTERS[f])
+    order = {"title": "title COLLATE NOCASE", "year": "year", "added": "added_at", "size": "size"}.get(sort)
+    if not order:
+        raise HTTPException(422, "Unknown sort")
+    sql = f"SELECT * FROM ({base}) WHERE {' AND '.join(where) or '1'}"
+    total = (await db.fetchone(f"SELECT count(*) AS n FROM ({sql})", tuple(params)))["n"]
+    rows = await db.fetchall(f"{sql} ORDER BY {order} {'DESC' if desc else 'ASC'}, id LIMIT ? OFFSET ?",
+                             (*params, limit, offset))
+    for r in rows:
+        _decode(r, "video")
+        r["sub_langs"] = [l for l in (r.get("sub_langs") or "").split(",") if l]
+    return {"total": total, "items": rows, "languages": langs}
+
+
+@router.get("/stats")
+async def stats():
+    langs = await db.get_setting("subtitle_languages") or []
+    missing = _missing_condition(langs)
+    row = await db.fetchone(f"""
+        SELECT (SELECT count(*) FROM item WHERE kind='movie') AS movies,
+               (SELECT count(*) FROM item WHERE kind='show') AS shows,
+               (SELECT count(*) FROM item WHERE kind='episode') AS episodes,
+               (SELECT count(*) FROM media_file) AS files,
+               (SELECT count(*) FROM media_file WHERE probe_status='ok') AS scanned,
+               (SELECT count(*) FROM media_file WHERE probe_status='missing') AS unreachable,
+               (SELECT count(*) FROM media_file mf WHERE probe_status='ok' AND {missing}) AS missing_subs,
+               (SELECT count(*) FROM media_file WHERE json_extract(video,'$.codec')='av1') AS av1,
+               (SELECT coalesce(sum(size),0) FROM media_file) AS bytes
+    """)
+    return row
+
+
+async def _file_rows(item_id):
+    rows = await db.fetchall("SELECT * FROM media_file WHERE item_id=? ORDER BY id", (item_id,))
+    for r in rows:
+        _decode(r, "video", "audio", "subtitles", "sidecars")
+        r["sub_langs"] = [l for l in (r.get("sub_langs") or "").split(",") if l]
+    return rows
+
+
+@router.get("/items/{item_id}")
+async def item_detail(item_id: int):
+    item = await db.fetchone("SELECT * FROM item WHERE id=?", (item_id,))
+    if not item:
+        raise HTTPException(404, "Item not found")
+    _decode(item, "meta")
+    item["files"] = await _file_rows(item_id) if item["kind"] != "show" else []
+    langs = await db.get_setting("subtitle_languages") or []
+    item["languages"] = langs
+    if item["kind"] == "show":
+        eps = await db.fetchall("""
+            SELECT e.id, e.title, e.season, e.episode, e.plex_thumb, mf.video, mf.audio, mf.sub_langs,
+                   mf.probe_status, mf.size, mf.plex_path
+            FROM item e LEFT JOIN media_file mf ON mf.id=(SELECT min(id) FROM media_file WHERE item_id=e.id)
+            WHERE e.parent_id=? ORDER BY e.season, e.episode""", (item_id,))
+        for e in eps:
+            _decode(e, "video", "audio")
+            e["sub_langs"] = [l for l in (e.get("sub_langs") or "").split(",") if l]
+        item["episodes"] = eps
+    if item["parent_id"]:
+        parent = await db.fetchone("SELECT id, title, year, plex_art, plex_thumb FROM item WHERE id=?",
+                                   (item["parent_id"],))
+        item["parent"] = parent
+    conns = {c["kind"]: c for c in await db.fetchall("SELECT kind, url FROM connection WHERE enabled=1")}
+    item["links"] = {k: v["url"] for k, v in conns.items()}
+    return item
+
+
+@router.get("/items/{item_id}/image")
+async def item_image(item_id: int, type: str = "poster", w: int = Query(300, ge=50, le=1920)):
+    item = await db.fetchone("SELECT plex_thumb, plex_art FROM item WHERE id=?", (item_id,))
+    path = item and (item["plex_art"] if type == "art" else item["plex_thumb"])
+    if not path:
+        raise HTTPException(404, "No image")
+    h = hashlib.sha1(f"{path}:{w}".encode()).hexdigest()
+    cached = POSTER_CACHE / f"{h}.jpg"
+    if not cached.exists():
+        conn = await library.plex_connection()
+        if not conn:
+            raise HTTPException(404, "No Plex server configured")
+        try:
+            data = await client_for(conn).image(path, width=w, height=int(w * (9 / 16 if type == "art" else 1.5)))
+        except ServiceError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        POSTER_CACHE.mkdir(parents=True, exist_ok=True)
+        cached.write_bytes(data)
+    return Response(cached.read_bytes(), media_type="image/jpeg",
+                    headers={"Cache-Control": "public, max-age=604800, immutable"})
+
+
+# ---------------------------------------------------------------- jobs and activity
+
+@router.get("/jobs")
+async def list_jobs(limit: int = Query(30, le=200)):
+    return await db.fetchall("SELECT * FROM job ORDER BY id DESC LIMIT ?", (limit,))
+
+
+@router.post("/jobs/{job_id}/cancel")
+async def cancel_job(job_id: int):
+    if not jobs.cancel(job_id):
+        raise HTTPException(409, "That job is not running")
+    return {"ok": True}
+
+
+@router.post("/sync")
+async def start_sync():
+    if not await library.plex_connection():
+        raise HTTPException(409, "Add a Plex server under Settings first")
+    return {"job_id": await jobs.start("sync", "Library sync", library.full_sync)}
+
+
+@router.post("/scan")
+async def start_scan(force: bool = False):
+    return {"job_id": await jobs.start("scan", "Full file scan" if force else "File scan",
+                                       lambda job: scanner.scan(job, force=force))}
+
+
+@router.post("/items/{item_id}/scan")
+async def scan_item(item_id: int):
+    item = await db.fetchone("SELECT id, title, kind FROM item WHERE id=?", (item_id,))
+    if not item:
+        raise HTTPException(404, "Item not found")
+    ids = [item_id]
+    if item["kind"] == "show":
+        ids = [r["id"] for r in await db.fetchall("SELECT id FROM item WHERE parent_id=?", (item_id,))]
+    job_id = await jobs.start(f"scan:{item_id}", f"Scan “{item['title']}”",
+                              lambda job: scanner.scan(job, item_ids=ids, force=True), item_id=item_id)
+    return {"job_id": job_id}
+
+
+@router.get("/activity")
+async def activity(item_id: int | None = None, before: int | None = None, limit: int = Query(100, le=500),
+                   source: str | None = None, level: str | None = None):
+    where, params = [], []
+    if item_id is not None:
+        child_ids = [r["id"] for r in await db.fetchall("SELECT id FROM item WHERE parent_id=?", (item_id,))]
+        ids = [item_id, *child_ids]
+        where.append(f"item_id IN ({','.join('?' * len(ids))})")
+        params += ids
+    if before:
+        where.append("id<?")
+        params.append(before)
+    if source:
+        where.append("source=?")
+        params.append(source)
+    if level:
+        where.append("level=?")
+        params.append(level)
+    rows = await db.fetchall(f"SELECT * FROM activity WHERE {' AND '.join(where) or '1'} ORDER BY id DESC LIMIT ?",
+                             (*params, limit))
+    return [_decode(r, "detail") for r in rows]
+
+
+# ---------------------------------------------------------------- webhooks from Radarr / Sonarr
+
+@router.post("/webhooks/{kind}")
+async def webhook(kind: str, body: dict = Body()):
+    if kind not in ("radarr", "sonarr"):
+        raise HTTPException(404, "Unknown webhook")
+    event = body.get("eventType", "?")
+    if event == "Test":
+        await events.log(kind, f"Test webhook received from {kind.capitalize()}", level="success")
+        return {"ok": True}
+    title, item = None, None
+    if kind == "radarr" and body.get("movie"):
+        m = body["movie"]
+        title = m.get("title")
+        item = await db.fetchone("SELECT id FROM item WHERE kind='movie' AND tmdb_id=?", (str(m.get("tmdbId")),))
+    if kind == "sonarr" and body.get("series"):
+        s = body["series"]
+        title = s.get("title")
+        item = await db.fetchone("SELECT id FROM item WHERE kind='show' AND tvdb_id=?", (str(s.get("tvdbId")),))
+    await events.log(kind, f"{kind.capitalize()}: {event}" + (f" – {title}" if title else ""),
+                     item_id=item["id"] if item else None, detail={"eventType": event})
+    # The new file reaches Curatarr through Plex's live notification once Plex has picked it up.
+    if item:
+        events.item_changed(item["id"])
+    return {"ok": True}

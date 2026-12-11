@@ -1,0 +1,199 @@
+"""Technical scan with ffprobe: video, audio and subtitle tracks plus external subtitle files.
+
+Incremental: a file is only probed again when its size or modification time changed.
+"""
+import asyncio
+import json
+import os
+from pathlib import Path
+
+from . import db, events, jobs, languages
+from .paths import map_path
+
+SIDECAR_EXT = {".srt", ".ass", ".ssa", ".sub", ".idx", ".sup", ".vtt"}
+FLAG_TOKENS = {"forced": "forced", "sdh": "sdh", "hi": "sdh", "cc": "sdh", "default": "default"}
+
+
+async def ffprobe(path: str) -> dict:
+    proc = await asyncio.create_subprocess_exec(
+        "ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", path,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    out, err = await proc.communicate()
+    if proc.returncode != 0:
+        raise RuntimeError(err.decode(errors="replace").strip()[:300] or f"ffprobe exited {proc.returncode}")
+    return json.loads(out)
+
+
+def _hdr(stream: dict) -> str | None:
+    for sd in stream.get("side_data_list", []) or []:
+        if "DOVI" in sd.get("side_data_type", "") or "Dolby Vision" in sd.get("side_data_type", ""):
+            profile = sd.get("dv_profile")
+            return f"Dolby Vision{f' P{profile}' if profile is not None else ''}"
+    transfer = stream.get("color_transfer")
+    if transfer == "smpte2084":
+        return "HDR10"
+    if transfer == "arib-std-b67":
+        return "HLG"
+    return None
+
+
+def _bitrate(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_probe(data: dict) -> dict:
+    fmt = data.get("format", {})
+    video, audio, subs = None, [], []
+    for s in data.get("streams", []):
+        tags = {k.lower(): v for k, v in (s.get("tags") or {}).items()}
+        disp = s.get("disposition") or {}
+        ctype = s.get("codec_type")
+        if ctype == "video" and not disp.get("attached_pic") and video is None:
+            video = {
+                "codec": s.get("codec_name"), "profile": s.get("profile"),
+                "width": s.get("width"), "height": s.get("height"),
+                "pix_fmt": s.get("pix_fmt"), "hdr": _hdr(s),
+                "bitrate": _bitrate(s.get("bit_rate") or tags.get("bps")),
+                "fps": s.get("avg_frame_rate") or s.get("r_frame_rate"),
+            }
+        elif ctype == "audio":
+            audio.append({
+                "index": s.get("index"), "codec": s.get("codec_name"), "profile": s.get("profile"),
+                "channels": s.get("channels"), "layout": s.get("channel_layout"),
+                "language": languages.normalize(tags.get("language")), "raw_language": tags.get("language"),
+                "title": tags.get("title"), "default": bool(disp.get("default")),
+                "bitrate": _bitrate(s.get("bit_rate") or tags.get("bps")),
+            })
+        elif ctype == "subtitle":
+            subs.append({
+                "index": s.get("index"), "codec": s.get("codec_name"),
+                "language": languages.normalize(tags.get("language")), "raw_language": tags.get("language"),
+                "title": tags.get("title"), "default": bool(disp.get("default")),
+                "forced": bool(disp.get("forced")) or "forced" in (tags.get("title") or "").lower(),
+                "sdh": bool(disp.get("hearing_impaired")) or any(
+                    t in (tags.get("title") or "").lower() for t in ("sdh", "hearing", "cc")),
+            })
+    return {
+        "container": (fmt.get("format_name") or "").split(",")[0],
+        "duration": float(fmt["duration"]) if fmt.get("duration") else None,
+        "video": video, "audio": audio, "subtitles": subs,
+    }
+
+
+def find_sidecars(video_path: str) -> list[dict]:
+    p = Path(video_path)
+    stem = p.stem
+    out = []
+    try:
+        entries = list(p.parent.iterdir())
+    except OSError:
+        return out
+    for f in entries:
+        if f.suffix.lower() not in SIDECAR_EXT or not f.name.startswith(stem + "."):
+            continue
+        tokens = f.name[len(stem) + 1:-len(f.suffix)].lower().split(".") if f.name != stem + f.suffix else []
+        lang, flags = None, set()
+        for t in tokens:
+            if t in FLAG_TOKENS:
+                flags.add(FLAG_TOKENS[t])
+            elif lang is None and languages.is_language_token(t):
+                lang = languages.normalize(t)
+        try:
+            st = f.stat()
+            size, mtime = st.st_size, st.st_mtime
+        except OSError:
+            size = mtime = None
+        out.append({"file": f.name, "format": f.suffix.lower()[1:], "language": lang,
+                    "forced": "forced" in flags, "sdh": "sdh" in flags, "size": size, "mtime": mtime})
+    return sorted(out, key=lambda s: s["file"])
+
+
+def subtitle_languages(subtitles: list, sidecars: list) -> list[str]:
+    """Languages with a full (non-forced) subtitle, embedded or external."""
+    langs = {s["language"] for s in (subtitles or []) + (sidecars or []) if s.get("language") and not s.get("forced")}
+    return sorted(langs)
+
+
+async def probe_file(row: dict, mappings, *, force=False, job_id=None) -> str:
+    """Probe one media_file row. Returns 'probed', 'unchanged', 'missing' or 'error'."""
+    local = map_path(row["plex_path"], mappings)
+    if not local or not os.path.exists(local):
+        if row.get("probe_status") != "missing" or row.get("local_path") != local:
+            await db.execute("UPDATE media_file SET local_path=?, probe_status='missing', probe_error=? WHERE id=?",
+                             (local, "File not reachable inside the container – check path mappings", row["id"]))
+        return "missing"
+    st = os.stat(local)
+    sidecars = find_sidecars(local)
+    unchanged = (not force and row.get("probe_status") == "ok" and row.get("size") == st.st_size
+                 and row.get("mtime") == st.st_mtime)
+    if unchanged:
+        # Sidecars can appear without the video changing (Bazarr downloads), so refresh them anyway.
+        old = json.loads(row.get("sidecars") or "[]")
+        if old != sidecars:
+            subs = json.loads(row.get("subtitles") or "[]")
+            await db.execute("UPDATE media_file SET sidecars=?, sub_langs=? WHERE id=?",
+                             (json.dumps(sidecars), _langs_col(subs, sidecars), row["id"]))
+            return "probed"
+        return "unchanged"
+    try:
+        info = parse_probe(await ffprobe(local))
+    except Exception as exc:  # noqa: BLE001
+        await db.execute("UPDATE media_file SET local_path=?, probe_status='error', probe_error=?, "
+                         "probed_at=datetime('now') WHERE id=?", (local, str(exc), row["id"]))
+        await events.log("ffprobe", f"Could not read {Path(local).name}: {exc}", level="error",
+                         item_id=row["item_id"], job_id=job_id)
+        return "error"
+    await db.execute(
+        "UPDATE media_file SET local_path=?, size=?, mtime=?, container=?, duration=?, video=?, audio=?, "
+        "subtitles=?, sidecars=?, sub_langs=?, probe_status='ok', probe_error=NULL, probed_at=datetime('now') "
+        "WHERE id=?",
+        (local, st.st_size, st.st_mtime, info["container"], info["duration"], json.dumps(info["video"]),
+         json.dumps(info["audio"]), json.dumps(info["subtitles"]), json.dumps(sidecars),
+         _langs_col(info["subtitles"], sidecars), row["id"]))
+    return "probed"
+
+
+def _langs_col(subtitles, sidecars):
+    langs = subtitle_languages(subtitles, sidecars)
+    return "," + ",".join(langs) + "," if langs else ","
+
+
+async def scan(job: jobs.Job, *, item_ids=None, force=False):
+    mappings = await db.get_setting("path_mappings")
+    workers = max(1, int(await db.get_setting("scan_workers") or 2))
+    sql = "SELECT * FROM media_file"
+    params: tuple = ()
+    if item_ids:
+        sql += f" WHERE item_id IN ({','.join('?' * len(item_ids))})"
+        params = tuple(item_ids)
+    rows = await db.fetchall(sql, params)
+    await job.set_total(len(rows))
+    counts = {"probed": 0, "unchanged": 0, "missing": 0, "error": 0}
+    queue: asyncio.Queue = asyncio.Queue()
+    for r in rows:
+        queue.put_nowait(r)
+
+    async def worker():
+        while True:
+            try:
+                r = queue.get_nowait()
+            except asyncio.QueueEmpty:
+                return
+            result = await probe_file(r, mappings, force=force, job_id=job.id)
+            counts[result] += 1
+            if result == "probed":
+                events.item_changed(r["item_id"])
+            await job.advance(message=Path(r["plex_path"]).name)
+
+    await asyncio.gather(*(worker() for _ in range(workers)))
+    summary = (f"Scan finished: {counts['probed']} read with ffprobe, {counts['unchanged']} unchanged, "
+               f"{counts['missing']} not reachable, {counts['error']} failed")
+    await job.log("ffprobe", summary, level="warning" if counts["missing"] or counts["error"] else "success")
+    if counts["missing"] and not item_ids:
+        await job.log("curatarr", "Some files are not reachable inside the container. Add a path mapping under "
+                      "Settings → Library so Plex paths point at your /media mount.", level="warning")
+    events.library_changed()
+    return summary

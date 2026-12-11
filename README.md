@@ -1,0 +1,77 @@
+# Curatarr
+
+Curate your Plex library for forever storage. Curatarr reads your whole library from Plex, links it to
+Radarr and Sonarr, scans every file with ffprobe and shows what each title still needs: subtitles,
+a better file, an AV1 encode, a poster. Once a title is perfect you lock it so nothing replaces it.
+
+Curatarr doesn't reimplement what other programs already do well. It calls Bazarr, Radarr, Sonarr and
+Posterizarr through their APIs, and every call is shown in the activity log as it happens.
+
+## Install
+
+One container, one port, one config folder.
+
+```sh
+docker run -d --name curatarr -p 8611:8611 \
+  -e PUID=99 -e PGID=100 -e TZ=Etc/UTC \
+  -v /mnt/user/appdata/curatarr:/config \
+  -v /mnt/user/data/media:/media \
+  ghcr.io/chix1/curatarr:latest
+```
+
+Or use `docker-compose.yml`. Open `http://<server>:8611` and:
+
+1. **Settings → Connections**: add Plex (URL and [Plex token](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/)),
+   then Radarr, Sonarr, Bazarr and Posterizarr (URL and API key). Each one is tested when saved.
+2. **Settings → Library**: map the path Plex uses for your media to `/media`, for example
+   `/data/media → /media`. Without it, Curatarr can see your library but can't read the files.
+3. Adding Plex starts the first import and scan. After that, changes in Plex arrive live.
+
+Optional: in Radarr and Sonarr, add a Webhook under *Settings → Connect* pointing at the URLs shown in
+Curatarr's settings.
+
+## How it works
+
+- **Plex is the library.** Movies, series and episodes are imported from Plex with their TMDB, IMDb and
+  TVDB ids. Radarr movies are linked by TMDB id, Sonarr series by TVDB id.
+- **Scanning is incremental.** ffprobe reads video, audio and subtitle tracks plus external subtitle
+  files. A file is only read again when its size or modification time changes.
+- **Live everywhere.** Plex's notification socket, Radarr/Sonarr webhooks and Curatarr's own jobs push
+  changes to the browser over Server-Sent Events. There are no refresh buttons.
+- **Nothing is a black box.** Every request to another program is logged with method, path, status and
+  time, globally and per title.
+- Storage is a single SQLite file in `/config`.
+
+## Roadmap
+
+- [x] **1. Foundation**: Docker, connections, Plex import, Radarr/Sonarr linking, ffprobe scan, library grid,
+  detail pages, live activity log
+- [ ] **2. Metadata**: edit fields and fill gaps, written back to Plex with Plex field locks
+- [ ] **3. Subtitles via Bazarr**: search and pick manually, download missing, sync, Bazarr mods for
+  clean-up, a manual editor, and a sync check with the video
+- [ ] **4. Replace files**: Radarr/Sonarr interactive search inside Curatarr
+- [ ] **5. AV1**: quality test with ab-av1 (VMAF) and side-by-side comparison, then encode with SVT-AV1,
+  keeping HDR10+ and Dolby Vision
+- [ ] **6. Posters via Posterizarr**
+- [ ] **7. Lock**: mark file and subtitles as final; unmonitor in Radarr/Sonarr and stop Bazarr upgrades
+- [ ] **Unmatched**: one matrix of disk, Radarr/Sonarr, Plex and Bazarr per title, matched by id, with
+  wrong matches flagged and fix actions
+
+## Development
+
+```sh
+# backend
+cd backend && pip install -r requirements.txt
+CURATARR_CONFIG=./config uvicorn curatarr.main:app --reload --port 8611
+
+# frontend (proxies /api to :8611)
+cd frontend && npm install && npm run dev
+
+# fake Plex/Radarr/Sonarr with tiny generated media
+python dev/make_media.py /tmp/curatarr-media
+python dev/mock_services.py /tmp/curatarr-media
+# Plex: http://localhost:32400 token "dev", Radarr/Sonarr: http://localhost:7878 key "dev"
+# Path mapping: /data/media → /tmp/curatarr-media
+```
+
+API documentation is at `/docs`.

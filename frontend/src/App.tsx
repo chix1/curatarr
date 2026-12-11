@@ -1,0 +1,28 @@
+import { Navigate, Route, Routes } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
+import Layout from './components/Layout'
+import Library from './pages/Library'
+import Detail from './pages/Detail'
+import ActivityPage from './pages/Activity'
+import SettingsPage from './pages/Settings'
+import { api } from './lib/api'
+import { useLiveEvents } from './lib/live'
+
+export default function App() {
+  const connected = useLiveEvents()
+  const status = useQuery({ queryKey: ['status'], queryFn: () => api('/status') })
+
+  return (
+    <Layout connected={connected}>
+      <Routes>
+        <Route path="/" element={status.data && !status.data.configured
+          ? <Navigate to="/settings" replace /> : <Navigate to="/movies" replace />} />
+        <Route path="/movies" element={<Library kind="movie" />} />
+        <Route path="/series" element={<Library kind="show" />} />
+        <Route path="/item/:id" element={<Detail />} />
+        <Route path="/activity" element={<ActivityPage />} />
+        <Route path="/settings" element={<SettingsPage />} />
+      </Routes>
+    </Layout>
+  )
+}

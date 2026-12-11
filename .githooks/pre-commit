@@ -1,0 +1,16 @@
+#!/bin/sh
+# Block commits that contain secrets. Enable with: git config core.hooksPath .githooks
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks git --pre-commit --staged --redact --no-banner || {
+    echo "gitleaks found something that looks like a secret. Commit blocked." >&2
+    exit 1
+  }
+else
+  echo "warning: gitleaks is not installed, staged changes were not scanned for secrets" >&2
+fi
+
+# Never allow local config or databases, whatever .gitignore says.
+if git diff --cached --name-only | grep -qiE '(^|/)(\.env[^/]*|.*\.db(-wal|-shm)?|config/.*)$'; then
+  echo "Commit blocked: .env, database or config files are staged." >&2
+  exit 1
+fi

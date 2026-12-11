@@ -1,0 +1,199 @@
+"""SQLite storage. One file in the config volume, WAL mode, a single shared connection."""
+import asyncio
+import json
+import os
+from pathlib import Path
+
+import aiosqlite
+
+CONFIG_DIR = Path(os.environ.get("CURATARR_CONFIG", "/config"))
+DB_PATH = CONFIG_DIR / "curatarr.db"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS setting (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS connection (
+    id        INTEGER PRIMARY KEY,
+    kind      TEXT NOT NULL,            -- plex | radarr | sonarr | bazarr | posterizarr
+    name      TEXT NOT NULL,
+    url       TEXT NOT NULL,
+    api_key   TEXT NOT NULL DEFAULT '',
+    enabled   INTEGER NOT NULL DEFAULT 1,
+    status    TEXT,                     -- ok | error | null (untested)
+    status_message TEXT,
+    checked_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS item (
+    id            INTEGER PRIMARY KEY,
+    kind          TEXT NOT NULL,        -- movie | show | episode
+    parent_id     INTEGER REFERENCES item(id) ON DELETE CASCADE,
+    title         TEXT NOT NULL,
+    sort_title    TEXT,
+    year          INTEGER,
+    season        INTEGER,
+    episode       INTEGER,
+    summary       TEXT,
+    plex_key      TEXT UNIQUE,
+    plex_section  TEXT,
+    plex_thumb    TEXT,
+    plex_art      TEXT,
+    plex_guid     TEXT,
+    plex_matched  INTEGER NOT NULL DEFAULT 1,
+    tmdb_id       TEXT,
+    imdb_id       TEXT,
+    tvdb_id       TEXT,
+    arr_id        INTEGER,              -- radarr movie id or sonarr series id
+    arr_episode_id INTEGER,
+    arr_monitored INTEGER,
+    arr_path      TEXT,
+    arr_quality   TEXT,
+    meta          TEXT NOT NULL DEFAULT '{}',   -- genres, rating, studio, content rating ...
+    added_at      TEXT,
+    updated_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    seen_sync     INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS item_kind ON item(kind, sort_title);
+CREATE INDEX IF NOT EXISTS item_parent ON item(parent_id, season, episode);
+CREATE INDEX IF NOT EXISTS item_tmdb ON item(tmdb_id);
+CREATE INDEX IF NOT EXISTS item_tvdb ON item(tvdb_id);
+
+CREATE TABLE IF NOT EXISTS media_file (
+    id          INTEGER PRIMARY KEY,
+    item_id     INTEGER NOT NULL REFERENCES item(id) ON DELETE CASCADE,
+    plex_path   TEXT NOT NULL,
+    local_path  TEXT,
+    size        INTEGER,
+    mtime       REAL,
+    container   TEXT,
+    duration    REAL,
+    video       TEXT,                    -- json: codec, width, height, hdr, bitrate ...
+    audio       TEXT,                    -- json list
+    subtitles   TEXT,                    -- json list, embedded
+    sidecars    TEXT,                    -- json list, external files
+    sub_langs   TEXT NOT NULL DEFAULT ',', -- ",sv,en," full subtitles present (embedded or external)
+    probe_status TEXT,                   -- null | ok | error | missing
+    probe_error TEXT,
+    probed_at   TEXT,
+    UNIQUE(item_id, plex_path)
+);
+
+CREATE TABLE IF NOT EXISTS activity (
+    id       INTEGER PRIMARY KEY,
+    ts       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    level    TEXT NOT NULL,             -- info | success | warning | error
+    source   TEXT NOT NULL,             -- plex | radarr | ... | curatarr
+    item_id  INTEGER,
+    job_id   INTEGER,
+    message  TEXT NOT NULL,
+    detail   TEXT
+);
+CREATE INDEX IF NOT EXISTS activity_item ON activity(item_id, id);
+
+CREATE TABLE IF NOT EXISTS job (
+    id         INTEGER PRIMARY KEY,
+    kind       TEXT NOT NULL,
+    title      TEXT NOT NULL,
+    status     TEXT NOT NULL,           -- queued | running | done | failed | cancelled
+    progress   REAL NOT NULL DEFAULT 0,
+    total      INTEGER,
+    done       INTEGER NOT NULL DEFAULT 0,
+    message    TEXT,
+    item_id    INTEGER,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    started_at TEXT,
+    finished_at TEXT
+);
+"""
+
+DEFAULT_SETTINGS = {
+    "path_mappings": [],               # [{"from": "/data/movies", "to": "/media/movies"}]
+    "subtitle_languages": ["sv", "en"],
+    "sync_interval_hours": 6,
+    "scan_workers": 2,
+}
+
+_db: aiosqlite.Connection | None = None
+_write_lock = asyncio.Lock()
+
+
+async def connect() -> aiosqlite.Connection:
+    global _db
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    _db = await aiosqlite.connect(DB_PATH)
+    _db.row_factory = aiosqlite.Row
+    await _db.execute("PRAGMA journal_mode=WAL")
+    await _db.execute("PRAGMA foreign_keys=ON")
+    await _db.executescript(SCHEMA)
+    # Jobs that were running when the container stopped cannot still be running.
+    await _db.execute("UPDATE job SET status='failed', message='Interrupted by restart', "
+                      "finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE status IN ('queued','running')")
+    await _db.commit()
+    return _db
+
+
+async def close():
+    if _db:
+        await _db.close()
+
+
+def db() -> aiosqlite.Connection:
+    assert _db is not None, "database not connected"
+    return _db
+
+
+async def fetchall(sql, params=()):
+    async with db().execute(sql, params) as cur:
+        return [dict(r) for r in await cur.fetchall()]
+
+
+async def fetchone(sql, params=()):
+    async with db().execute(sql, params) as cur:
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+
+async def execute(sql, params=()):
+    async with _write_lock:
+        cur = await db().execute(sql, params)
+        await db().commit()
+        return cur.lastrowid
+
+
+async def execute_nocommit(sql, params=()):
+    """For bulk imports: the caller commits with commit() once per batch."""
+    cur = await db().execute(sql, params)
+    return cur.lastrowid
+
+
+async def commit():
+    async with _write_lock:
+        await db().commit()
+
+
+async def executemany(statements):
+    """Run several (sql, params) in one transaction."""
+    async with _write_lock:
+        for sql, params in statements:
+            await db().execute(sql, params)
+        await db().commit()
+
+
+async def get_setting(key):
+    row = await fetchone("SELECT value FROM setting WHERE key=?", (key,))
+    return json.loads(row["value"]) if row else DEFAULT_SETTINGS.get(key)
+
+
+async def all_settings():
+    rows = await fetchall("SELECT key, value FROM setting")
+    out = dict(DEFAULT_SETTINGS)
+    out.update({r["key"]: json.loads(r["value"]) for r in rows})
+    return out
+
+
+async def set_setting(key, value):
+    await execute("INSERT INTO setting(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                  (key, json.dumps(value)))

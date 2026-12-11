@@ -1,0 +1,72 @@
+import { NavLink } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
+import { Activity, Clapperboard, Settings, Tv, X } from 'lucide-react'
+import clsx from 'clsx'
+import { api, type Job } from '../lib/api'
+import type { ReactNode } from 'react'
+
+const nav = [
+  { to: '/movies', label: 'Movies', icon: Clapperboard },
+  { to: '/series', label: 'Series', icon: Tv },
+  { to: '/activity', label: 'Activity', icon: Activity },
+  { to: '/settings', label: 'Settings', icon: Settings },
+]
+
+export default function Layout({ children, connected }: { children: ReactNode; connected: boolean }) {
+  return (
+    <div className="flex min-h-screen">
+      <aside className="fixed inset-y-0 left-0 z-30 flex w-56 flex-col border-r border-zinc-800/80 bg-zinc-900/60 backdrop-blur">
+        <div className="flex items-center gap-2.5 px-5 py-5">
+          <img src="/favicon.svg" className="h-8 w-8" alt="" />
+          <span className="text-lg font-semibold tracking-tight">Curatarr</span>
+        </div>
+        <nav className="flex flex-col gap-1 px-3">
+          {nav.map(({ to, label, icon: Icon }) => (
+            <NavLink key={to} to={to} className={({ isActive }) => clsx(
+              'flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition',
+              isActive ? 'bg-amber-500/15 text-amber-400' : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100')}>
+              <Icon size={18} />{label}
+            </NavLink>
+          ))}
+        </nav>
+        <div className="mt-auto space-y-3 p-4">
+          <RunningJobs />
+          <div className="flex items-center gap-2 text-xs text-zinc-500">
+            <span className={clsx('h-2 w-2 rounded-full', connected ? 'bg-emerald-500' : 'bg-red-500 animate-pulse')} />
+            {connected ? 'Live' : 'Reconnecting…'}
+          </div>
+        </div>
+      </aside>
+      <main className="ml-56 flex-1 min-w-0">{children}</main>
+    </div>
+  )
+}
+
+function RunningJobs() {
+  const { data } = useQuery({ queryKey: ['jobs'], queryFn: () => api<Job[]>('/jobs') })
+  const running = (data ?? []).filter((j) => j.status === 'running')
+  if (!running.length) return null
+  return (
+    <div className="space-y-2">
+      {running.map((j) => <JobPill key={j.id} job={j} />)}
+    </div>
+  )
+}
+
+export function JobPill({ job }: { job: Job }) {
+  const pct = job.total ? Math.round(job.progress * 100) : null
+  return (
+    <div className="rounded-lg border border-zinc-800 bg-zinc-900 p-2.5 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <span className="truncate font-medium text-zinc-200">{job.title}</span>
+        <button title="Cancel" onClick={() => api(`/jobs/${job.id}/cancel`, { method: 'POST' })}
+          className="text-zinc-500 hover:text-red-400"><X size={14} /></button>
+      </div>
+      <div className="mt-1.5 h-1 overflow-hidden rounded bg-zinc-800">
+        <div className={clsx('h-full bg-amber-500 transition-all', pct === null && 'w-1/3 animate-pulse')}
+          style={pct !== null ? { width: `${pct}%` } : undefined} />
+      </div>
+      <div className="mt-1 truncate text-zinc-500">{job.message ?? 'Starting…'}{pct !== null && ` · ${pct}%`}</div>
+    </div>
+  )
+}

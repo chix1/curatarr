@@ -1,0 +1,19 @@
+__pycache__/
+*.pyc
+.venv/
+node_modules/
+frontend/dist/
+
+# Local data and secrets – never committed (see CLAUDE.md)
+/config/
+**/config/curatarr.db*
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+.env
+.env.*
+*.pem
+*.key
+*.log
+cache/
