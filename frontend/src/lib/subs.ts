@@ -1,6 +1,6 @@
 export type SubIssue = {
   code: string; count: number; severity: 'high' | 'medium' | 'low' | 'info'; auto: boolean
-  examples: { t: number | null; text: string }[]
+  examples: { t: number | null; text: string; hl?: string[] }[]
   words?: string[]; pct?: number; sure?: number; ambiguous?: number; detected?: string
   fps?: string | null; last?: number; duration?: number; aao_pct?: number
 }
@@ -35,7 +35,7 @@ export function issueText(i: SubIssue, labels: Record<string, string>): string {
     case 'wrong_language': return `${label}: looks like ${i.detected}`
     case 'past_end': return `${label}${i.fps ? ` · likely ${i.fps}` : ''}`
     case 'unknown_words': return `${label} ${i.pct}%`
-    case 'aao': return `${label} · ${i.sure} sure${i.ambiguous ? `, ${i.ambiguous} unsure` : ''}`
+    case 'aao': return `${label} · ${i.sure} likely${i.ambiguous ? `, ${i.ambiguous} unclear` : ''} – check in context`
     case 'no_aao': return label
     case 'hi': return `${label} · ${i.count} lines`
     default: return `${label} · ${i.count}`

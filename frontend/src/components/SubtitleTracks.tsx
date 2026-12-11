@@ -34,7 +34,7 @@ export default function SubtitleTracks({ itemId, kind, languages, subLangs }:
 
   const labels = ov.data?.labels ?? {}
   const list = tracks.data ?? []
-  const unread = list.filter((t) => t.kind === 'embedded' && t.status === 'embedded').length
+  const unread = list.filter((t) => t.kind === 'embedded' && (t.status === 'embedded' || t.status === 'error')).length
   const analysing = again.isPending || isRunning(again.data?.job_id)
   const reading = embedded.isPending || isRunning(embedded.data?.job_id)
   const isShow = kind === 'show'
@@ -165,7 +165,7 @@ function Details({ t, labels, lab, issues }: { t: SubTrack; labels: Record<strin
               {i.examples.map((e, k) => (
                 <div key={k} className="flex gap-3 text-xs">
                   {e.t != null ? <Link to={lab(e.t)} className="w-16 shrink-0 font-mono text-zinc-500 hover:text-amber-300">{fmtTime(e.t)}</Link> : <span className="w-16 shrink-0" />}
-                  <span className="truncate text-zinc-400">{e.text}</span>
+                  <span className="whitespace-pre-line text-zinc-300"><Marked text={e.text} words={e.hl} /></span>
                 </div>
               ))}
             </div>
@@ -174,6 +174,15 @@ function Details({ t, labels, lab, issues }: { t: SubTrack; labels: Record<strin
       ))}
     </div>
   )
+}
+
+/** The line with the words in question marked, so they can be judged in context. */
+function Marked({ text, words }: { text: string; words?: string[] }) {
+  if (!words?.length) return <>{text}</>
+  const esc = words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  const re = new RegExp(`(?<![\\p{L}])(${esc.join('|')})(?![\\p{L}])`, 'giu')
+  const parts = text.split(re)
+  return <>{parts.map((p, i) => (i % 2 === 1 ? <mark key={i} className="rounded bg-amber-500/25 px-0.5 text-amber-100">{p}</mark> : p))}</>
 }
 
 const stateTone: Record<string, string> = {

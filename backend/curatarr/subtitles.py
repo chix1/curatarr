@@ -22,7 +22,7 @@ from .scanner import find_sidecars, map_path
 TEXT_FORMATS = {"srt", "ass", "ssa", "vtt", "sub"}
 IMAGE_CODECS = {"pgs", "hdmv_pgs_subtitle", "vobsub", "dvd_subtitle", "dvb_subtitle", "dvdsub"}
 DICT_DIR = Path(os.environ.get("CURATARR_DICT_DIR", "/usr/share/curatarr/dict"))
-ANALYSER_VERSION = 3
+ANALYSER_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS subtitle (
@@ -144,9 +144,10 @@ def _decode(raw: bytes) -> tuple[str, str]:
     return raw.decode("cp1252", "replace"), "cp1252"
 
 
-def _example(lst: list, text: str, start: float | None = None, n: int = 4):
-    if len(lst) < n and not any(e["text"] == text[:140] for e in lst):
-        lst.append({"t": round(start, 1) if start is not None else None, "text": text[:140]})
+def _example(lst: list, text: str, start: float | None = None, n: int = 4, hl: list[str] | None = None):
+    """Keep the whole line (up to 300 characters) so it can be judged in context; hl marks the words in question."""
+    if len(lst) < n and not any(e["text"] == text[:300] for e in lst):
+        lst.append({"t": round(start, 1) if start is not None else None, "text": text[:300], **({"hl": hl} if hl else {})})
 
 
 def analyse_text(raw: bytes, fmt: str, language: str | None, video_duration: float | None, forced: bool) -> dict:
@@ -184,6 +185,8 @@ def analyse_text(raw: bytes, fmt: str, language: str | None, video_duration: flo
     unknown = Counter()
     unknown_examples: list = []
     aao_sure, aao_ambiguous = Counter(), Counter()
+    aao_examples: list = []
+    no_aao_examples: list = []
     letters = special = 0
     hits = {"sv": 0, "en": 0}
     dict_sv, dict_en = words("sv"), words("en")
@@ -209,6 +212,8 @@ def analyse_text(raw: bytes, fmt: str, language: str | None, video_duration: flo
         prev_end = max(prev_end, end)
         if AD_RE.search(line):
             continue
+        if len(line) > 25:
+            _example(no_aao_examples, line, start)
         clean = HI_RE.sub(" ", line)
         for match in WORD_RE.finditer(clean):
             w = match.group(0).strip("'")
@@ -227,14 +232,16 @@ def analyse_text(raw: bytes, fmt: str, language: str | None, video_duration: flo
             if own is None or names_allowed or lw in own:
                 continue
             unknown[lw] += 1
-            if len(unknown_examples) < 4 and unknown[lw] == 1:
-                _example(unknown_examples, line, start)
+            if len(unknown_examples) < 6 and unknown[lw] == 1:
+                _example(unknown_examples, line, start, n=6, hl=[w])
             if lang == "sv" and ("a" in lw or "o" in lw):
                 found = [v for v in _variants(lw) if v in own]
                 if len(found) == 1:
                     aao_sure[f"{lw}→{found[0]}"] += 1
                 elif len(found) > 1:
                     aao_ambiguous[f"{lw}→{'/'.join(sorted(found)[:3])}"] += 1
+                if found:
+                    _example(aao_examples, line, start, n=8, hl=[w])
 
     if broken:
         n_moji, moji = broken, moji_examples
@@ -279,12 +286,12 @@ def analyse_text(raw: bytes, fmt: str, language: str | None, video_duration: flo
         pass
     elif lang == "sv" and m["aao_pct"] is not None and tokens_total > 200 and m["aao_pct"] < 0.6:
         score -= 45
-        add("no_aao", 1, "high", False, [], aao_pct=m["aao_pct"])
+        add("no_aao", 1, "high", False, no_aao_examples, aao_pct=m["aao_pct"])
     elif m["aao_sure"] + m["aao_ambiguous"]:
         p_sure = min(20, 800 * m["aao_sure"] / max(1, tokens_total))
         p_amb = min(15, 800 * m["aao_ambiguous"] / max(1, tokens_total))
-        score -= p_sure + p_amb; auto_penalty += p_sure
-        add("aao", m["aao_sure"] + m["aao_ambiguous"], "medium", False, [], sure=m["aao_sure"],
+        score -= p_sure + p_amb
+        add("aao", m["aao_sure"] + m["aao_ambiguous"], "medium", False, aao_examples, sure=m["aao_sure"],
             ambiguous=m["aao_ambiguous"], words=m["aao_top"])
     if n_ocr:
         p = min(30, 600 * n_ocr / lines)
@@ -358,10 +365,10 @@ async def inventory_file(row: dict, mappings, *, force: bool = False, job_id=Non
             "INSERT INTO subtitle (media_file_id, item_id, kind, ref, format, language, forced, sdh, title, status) "
             "VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(media_file_id, kind, ref) DO UPDATE SET format=excluded.format, "
             "language=excluded.language, forced=excluded.forced, sdh=excluded.sdh, title=excluded.title, "
-            "status=CASE WHEN subtitle.status IN ('ok','error') AND subtitle.size IS ? AND excluded.status='embedded' "
-            "THEN subtitle.status ELSE excluded.status END",
+            "status=CASE WHEN subtitle.status IN ('ok','error') AND excluded.status='embedded' "
+            "AND (subtitle.size IS ? OR subtitle.size IS ? OR subtitle.size IS NULL) THEN subtitle.status ELSE excluded.status END",
             (row["id"], row["item_id"], "embedded", ref, codec or None, s.get("language"), int(bool(s.get("forced"))),
-             int(bool(s.get("sdh"))), s.get("title"), status, row.get("size")))
+             int(bool(s.get("sdh"))), s.get("title"), status, row.get("size"), row.get("plex_size")))
     await _delete_missing(row["id"], "embedded", keep_embedded)
 
     outdated = await db.fetchone("SELECT 1 FROM subtitle WHERE media_file_id=? AND kind='external' AND status IN ('ok','error') "
@@ -421,51 +428,129 @@ async def inventory_file(row: dict, mappings, *, force: bool = False, job_id=Non
 TEXT_CODECS = {"subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text"}
 
 
+_embedded_lock = None
+EMBEDDED_READ_MBPS = 40
+
+
+def _lowest_priority(args: list[str]) -> list[str]:
+    """Run at the lowest CPU and disk priority, so Plex and the rest of the server come first."""
+    import shutil
+    out = list(args)
+    if shutil.which("ionice"):
+        out = ["ionice", "-c", "3"] + out
+    if shutil.which("nice"):
+        out = ["nice", "-n", "19"] + out
+    return out
+
+
+async def _mark_embedded(file_id: int, refs, status: str, error: str | None):
+    for ref in refs:
+        await db.execute_nocommit("UPDATE subtitle SET status=?, error=? WHERE media_file_id=? AND kind='embedded' AND ref=?",
+                                  (status, error, file_id, str(ref)))
+
+
 async def read_embedded(row: dict, mappings, *, job=None) -> dict:
-    """Copy the embedded text subtitles of one file out with ffmpeg, cache them in /config and grade
-    them like external ones. ffmpeg has to read the whole video file to do this, so it only happens
-    on request or in small nightly batches, and never again while the file is unchanged."""
+    """Copy the embedded text subtitles of one file out with ffmpeg, cache them in /config and score
+    them like external ones.
+
+    ffmpeg has to read the whole video file for this. To keep the server responsive it reads at
+    most EMBEDDED_READ_MBPS, at the lowest CPU and disk priority, and only one file at a time."""
     import asyncio
 
     from .db import CONFIG_DIR
 
+    global _embedded_lock
+    if _embedded_lock is None:
+        _embedded_lock = asyncio.Lock()
+    rows = await db.fetchall("SELECT ref FROM subtitle WHERE media_file_id=? AND kind='embedded'", (row["id"],))
+    refs = [r["ref"] for r in rows]
     local = row.get("local_path") or map_path(row["plex_path"], mappings)
     if not local or not os.path.exists(local):
-        return {"error": "The video file is not reachable inside the container"}
+        msg = "The video file is not reachable inside the container"
+        await _mark_embedded(row["id"], refs, "error", msg)
+        return {"error": msg}
     st = os.stat(local)
     probe = await asyncio.create_subprocess_exec(
-        "ffprobe", "-v", "error", "-select_streams", "s", "-show_entries", "stream=codec_name:stream_tags=language",
-        "-of", "json", local, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-    out, _ = await probe.communicate()
+        "ffprobe", "-v", "error", "-select_streams", "s", "-show_entries",
+        "stream=index,codec_name:stream_tags=language,title:stream_disposition=forced,hearing_impaired",
+        "-show_entries", "format=duration", "-of", "json", local,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    out, err = await probe.communicate()
     try:
-        streams = json.loads(out or b"{}").get("streams", [])
+        info = json.loads(out or b"{}")
     except ValueError:
-        streams = []
+        info = {}
+    streams = info.get("streams", [])
+    duration = float((info.get("format") or {}).get("duration") or row.get("duration") or 0)
+    if probe.returncode != 0:
+        msg = f"ffprobe could not read the file: {(err or b'').decode(errors='replace')[-200:]}"
+        await _mark_embedded(row["id"], refs, "error", msg)
+        return {"error": msg}
     text = [(n, (s.get("codec_name") or "").lower()) for n, s in enumerate(streams)
             if (s.get("codec_name") or "").lower() in TEXT_CODECS]
-    cache = CONFIG_DIR / "subcache" / str(row["id"])
-    cache.mkdir(parents=True, exist_ok=True)
+    # Tracks the file has but our list doesn't (Plex and the file disagree): add them, so nothing is skipped.
+    for n, s in enumerate(streams):
+        if str(n) not in refs:
+            tags, disp = s.get("tags") or {}, s.get("disposition") or {}
+            from . import languages
+            lang = languages.normalize(tags.get("language")) if tags.get("language") else None
+            await db.execute_nocommit(
+                "INSERT OR IGNORE INTO subtitle (media_file_id, item_id, kind, ref, format, language, forced, sdh, title, status) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (row["id"], row["item_id"], "embedded", str(n), (s.get("codec_name") or "").lower(), lang,
+                 int(bool(disp.get("forced"))), int(bool(disp.get("hearing_impaired"))), tags.get("title"),
+                 "embedded" if (s.get("codec_name") or "").lower() in TEXT_CODECS else "image"))
     if not text:
         return {"read": 0, "image": len(streams)}
-    args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", local]
+
+    cache = CONFIG_DIR / "subcache" / str(row["id"])
+    cache.mkdir(parents=True, exist_ok=True)
+    # Read speed as a multiple of real time: EMBEDDED_READ_MBPS divided by the file's own data rate.
+    per_second = st.st_size / duration if duration else 0
+    readrate = max(1.0, round(EMBEDDED_READ_MBPS * 1_000_000 / per_second, 1)) if per_second else None
+    args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-progress", "pipe:1", "-nostats"]
+    if readrate:
+        args += ["-readrate", str(readrate)]
+    args += ["-i", local]
     for n, _ in text:
         args += ["-map", f"0:s:{n}", "-c:s", "srt", str(cache / f"{n}.srt")]
-    proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
-    try:
-        _, err = await proc.communicate()
-    except asyncio.CancelledError:
-        proc.terminate()
-        raise
+
+    async with _embedded_lock:
+        proc = await asyncio.create_subprocess_exec(*_lowest_priority(args), stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.PIPE)
+        last_report = 0.0
+        try:
+            while True:
+                line = await proc.stdout.readline()
+                if not line:
+                    break
+                key, _, value = line.decode(errors="ignore").strip().partition("=")
+                if key == "out_time_us" and value.isdigit() and duration and job:
+                    pct = min(100, int(int(value) / 1_000_000 / duration * 100))
+                    now = asyncio.get_running_loop().time()
+                    if now - last_report > 3:
+                        last_report = now
+                        await job.advance(0, message=f"Reading {Path(local).name}: {pct}%")
+            err = await proc.stderr.read()
+            await proc.wait()
+        except asyncio.CancelledError:
+            proc.terminate()
+            raise
     if proc.returncode != 0:
-        return {"error": f"ffmpeg could not copy the subtitles: {(err or b'').decode(errors='replace')[-200:]}"}
+        msg = f"ffmpeg could not copy the subtitles: {(err or b'').decode(errors='replace')[-200:]}"
+        await _mark_embedded(row["id"], [n for n, _ in text], "error", msg)
+        return {"error": msg}
     read = 0
     for n, codec in text:
         path = cache / f"{n}.srt"
         sub = await db.fetchone("SELECT id, language, forced FROM subtitle WHERE media_file_id=? AND kind='embedded' AND ref=?",
                                 (row["id"], str(n)))
-        if not sub or not path.exists():
+        if not sub:
             continue
-        result = analyse_text(path.read_bytes(), "srt", sub["language"], row.get("duration"), bool(sub["forced"]))
+        if not path.exists() or path.stat().st_size == 0:
+            await _mark_embedded(row["id"], [n], "error", "ffmpeg wrote nothing for this track (empty track?)")
+            continue
+        result = analyse_text(path.read_bytes(), "srt", sub["language"], duration or row.get("duration"), bool(sub["forced"]))
         status = "error" if result.get("error") else "ok"
         await db.execute_nocommit(
             "UPDATE subtitle SET status=?, error=?, grade=?, score=?, grade_after=?, score_after=?, detected_lang=?, "
