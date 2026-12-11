@@ -93,6 +93,43 @@ CREATE TABLE IF NOT EXISTS activity (
 );
 CREATE INDEX IF NOT EXISTS activity_item ON activity(item_id, id);
 
+-- Everything Radarr/Sonarr know about, for comparing with Plex (Unmatched).
+CREATE TABLE IF NOT EXISTS arr_item (
+    id          INTEGER PRIMARY KEY,
+    conn_id     INTEGER NOT NULL,
+    kind        TEXT NOT NULL,            -- movie | series | folder
+    arr_id      INTEGER,
+    title       TEXT,
+    year        INTEGER,
+    tmdb_id     TEXT,
+    imdb_id     TEXT,
+    tvdb_id     TEXT,
+    title_slug  TEXT,
+    path        TEXT,
+    file_path   TEXT,
+    file_count  INTEGER NOT NULL DEFAULT 0,
+    size        INTEGER,
+    monitored   INTEGER
+);
+CREATE INDEX IF NOT EXISTS arr_item_conn ON arr_item(conn_id, kind);
+
+-- Ids from Plex libraries that are excluded from curation, so they don't show up as missing.
+CREATE TABLE IF NOT EXISTS plex_other (
+    plex_key  TEXT PRIMARY KEY,
+    section   TEXT NOT NULL,
+    kind      TEXT NOT NULL,
+    title     TEXT,
+    year      INTEGER,
+    tmdb_id   TEXT,
+    imdb_id   TEXT,
+    tvdb_id   TEXT
+);
+
+CREATE TABLE IF NOT EXISTS unmatched_ignore (
+    key        TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS job (
     id         INTEGER PRIMARY KEY,
     kind       TEXT NOT NULL,
@@ -114,6 +151,7 @@ DEFAULT_SETTINGS = {
     "subtitle_languages": ["sv", "en"],
     "sync_interval_hours": 6,
     "scan_workers": 2,
+    "plex_excluded_sections": [],      # Plex library keys left out of curation
 }
 
 _db: aiosqlite.Connection | None = None

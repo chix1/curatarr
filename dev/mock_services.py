@@ -26,6 +26,10 @@ MOVIES = [
     {"ratingKey": "104", "title": "Home Video", "year": None, "tmdb": None, "imdb": None, "local": True,
      "file": "movies/Home Video/Home Video.mkv", "color": "0x7f8c8d"},
 ]
+# A second movie library the user can leave out of curation.
+FOREIGN = [{"ratingKey": "301", "title": "Foreign Film", "year": 2019, "tmdb": "555001", "imdb": None,
+            "file": "movies-foreign/Foreign Film (2019)/Foreign Film (2019).mkv", "color": "0x16a085"}]
+
 SHOWS = [{"ratingKey": "201", "title": "Severance", "year": 2022, "tvdb": "371980", "color": "0x2c3e50",
           "episodes": [(1, 1, "Good News About Hell"), (1, 2, "Half Loop"), (2, 1, "Hello, Ms. Cobel")]}]
 
@@ -68,15 +72,12 @@ def episode_rows(s):
                "Media": [{"Part": [{"file": path}]}]}
 
 
-@plex.get("/identity")
-def identity():
-    return {"MediaContainer": {"version": "1.41.0-mock"}}
-
-
 @plex.get("/library/sections")
 def sections():
-    return {"MediaContainer": {"Directory": [{"key": "1", "type": "movie", "title": "Movies"},
-                                             {"key": "2", "type": "show", "title": "TV Shows"}]}}
+    return {"MediaContainer": {"Directory": [
+        {"key": "1", "type": "movie", "title": "Movies", "Location": [{"path": f"{PLEX_ROOT}/movies"}]},
+        {"key": "2", "type": "show", "title": "TV Shows", "Location": [{"path": f"{PLEX_ROOT}/tv"}]},
+        {"key": "3", "type": "movie", "title": "Foreign", "Location": [{"path": f"{PLEX_ROOT}/movies-foreign"}]}]}}
 
 
 @plex.get("/library/sections/{key}/all")
@@ -84,6 +85,8 @@ def section_all(key: str, request: Request):
     t = request.query_params.get("type")
     if key == "1":
         rows = [movie_row(m) for m in MOVIES]
+    elif key == "3":
+        rows = [{**movie_row(m), "librarySectionID": 3} for m in FOREIGN]
     elif t == "4":
         rows = [e for s in SHOWS for e in episode_rows(s)]
     else:
@@ -93,7 +96,7 @@ def section_all(key: str, request: Request):
 
 @plex.get("/library/metadata/{key}")
 def metadata(key: str):
-    for m in MOVIES:
+    for m in MOVIES + FOREIGN:
         if m["ratingKey"] == key:
             return {"MediaContainer": {"Metadata": [movie_row(m)]}}
     for s in SHOWS:
@@ -120,6 +123,16 @@ def photo(url: str, width: int = 300, height: int = 450):
     return Response(buf.getvalue(), media_type="image/jpeg")
 
 
+@plex.get("/identity")
+def identity_full():
+    return {"MediaContainer": {"version": "1.41.0-mock", "machineIdentifier": "mock-machine"}}
+
+
+@plex.put("/library/metadata/{key}/refresh")
+def refresh(key: str):
+    return Response(status_code=200)
+
+
 @arr.get("/api/v3/system/status")
 def arr_status():
     return {"version": "5.14.0-mock"}
@@ -131,12 +144,30 @@ def radarr_movies():
     for i, m in enumerate(MOVIES):
         if not m.get("tmdb"):
             continue
+        if m["title"] == "Dune":
+            # Wrong match: Radarr owns the Dune (2021) file as the 1984 film.
+            out.append({"id": 50, "title": "Dune", "year": 1984, "tmdbId": 841, "titleSlug": "dune-1984",
+                        "monitored": True, "path": f"/movies/{m['file'].rsplit('/', 1)[0]}", "hasFile": True,
+                        "movieFile": {"path": f"/movies/{m['file']}", "quality": {"quality": {"name": "Bluray-2160p"}}}})
+            continue
         out.append({"id": i + 1, "title": m["title"], "tmdbId": int(m["tmdb"]), "monitored": i != 1,
                     "path": f"/movies/{m['title']}", "hasFile": True,
                     "movieFile": {"path": f"/movies/{m['file']}",
                                   "quality": {"quality": {"name": "Bluray-2160p" if i == 2 else "Bluray-1080p"}}}})
-    out.append({"id": 99, "title": "Only In Radarr", "tmdbId": 1, "monitored": True, "hasFile": False})
+    out.append({"id": 98, "title": "Wanted Only", "tmdbId": 2, "monitored": True, "hasFile": False})
+    out.append({"id": 99, "title": "Downloaded Elsewhere", "year": 2020, "tmdbId": 3, "titleSlug": "downloaded-elsewhere",
+                "monitored": True, "hasFile": True, "path": "/movies/movies/Downloaded Elsewhere (2020)",
+                "movieFile": {"path": "/movies/movies/Downloaded Elsewhere (2020)/Downloaded Elsewhere (2020).mkv"}})
+    for m in FOREIGN:   # managed by Radarr, lives in the excluded library
+        out.append({"id": 300, "title": m["title"], "year": m["year"], "tmdbId": int(m["tmdb"]), "monitored": True,
+                    "hasFile": True, "path": f"/movies/{m['file'].rsplit('/', 1)[0]}", "movieFile": {"path": f"/movies/{m['file']}"}})
     return out
+
+
+@arr.get("/api/v3/rootfolder")
+def rootfolders(request: Request):
+    return [{"path": "/movies/movies", "unmappedFolders": [{"name": "Loose Folder (2010)",
+                                                             "path": "/movies/movies/Loose Folder (2010)"}]}]
 
 
 @arr.get("/api/v3/series")

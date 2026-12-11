@@ -1,6 +1,6 @@
 import { NavLink } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Activity, Clapperboard, Settings, Tv, X } from 'lucide-react'
+import { Activity, Clapperboard, GitCompareArrows, Settings, Tv, X } from 'lucide-react'
 import clsx from 'clsx'
 import { api, type Job } from '../lib/api'
 import type { ReactNode } from 'react'
@@ -8,6 +8,7 @@ import type { ReactNode } from 'react'
 const nav = [
   { to: '/movies', label: 'Movies', icon: Clapperboard },
   { to: '/series', label: 'Series', icon: Tv },
+  { to: '/unmatched', label: 'Unmatched', icon: GitCompareArrows },
   { to: '/activity', label: 'Activity', icon: Activity },
   { to: '/settings', label: 'Settings', icon: Settings },
 ]

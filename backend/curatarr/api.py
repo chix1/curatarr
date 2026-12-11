@@ -163,6 +163,7 @@ async def delete_connection(cid: int):
     conn = await db.fetchone("SELECT * FROM connection WHERE id=?", (cid,))
     if conn:
         await db.execute("DELETE FROM connection WHERE id=?", (cid,))
+        await db.execute("DELETE FROM arr_item WHERE conn_id=?", (cid,))
         await events.log(conn["kind"], f"Removed connection {conn['name']}", level="warning")
         events.connections_changed()
     return {"ok": True}
@@ -191,13 +192,17 @@ async def put_settings(body: dict = Body()):
         if key == "path_mappings":
             value = [{"from": m["from"].strip(), "to": m["to"].strip()} for m in value
                      if m.get("from", "").strip() and m.get("to", "").strip()]
+        if key == "plex_excluded_sections":
+            value = sorted({str(v) for v in value})
         if key == "subtitle_languages":
             value = [v.strip().lower() for v in value if v.strip()]
         await db.set_setting(key, value)
     after = await db.all_settings()
     await events.log("curatarr", "Settings saved: " + ", ".join(body), level="success")
     events.publish("settings", {})
-    if after["path_mappings"] != before["path_mappings"] and after["path_mappings"]:
+    if after["plex_excluded_sections"] != before["plex_excluded_sections"] and await library.plex_connection():
+        await jobs.start("sync", "Library sync", library.full_sync)
+    elif after["path_mappings"] != before["path_mappings"] and after["path_mappings"]:
         await jobs.start("scan", "File scan", scanner.scan)
     return after
 
@@ -445,3 +450,61 @@ async def webhook(kind: str, body: dict = Body()):
     if item:
         events.item_changed(item["id"])
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- unmatched
+
+@router.get("/unmatched")
+async def unmatched(kind: str = "movie", ignored: bool = False):
+    if kind not in ("movie", "show"):
+        raise HTTPException(422, "kind must be movie or show")
+    from . import unmatched as um
+    return await um.summary(kind, include_ignored=ignored)
+
+
+@router.post("/unmatched/ignore")
+async def unmatched_ignore(body: dict = Body()):
+    key, on = body.get("key"), body.get("ignored", True)
+    if not key:
+        raise HTTPException(422, "key required")
+    if on:
+        await db.execute("INSERT OR IGNORE INTO unmatched_ignore(key) VALUES (?)", (key,))
+    else:
+        await db.execute("DELETE FROM unmatched_ignore WHERE key=?", (key,))
+    await events.log("curatarr", f"{'Ignored' if on else 'Restored'} unmatched finding {body.get('title') or key}")
+    events.library_changed()
+    return {"ok": True}
+
+
+@router.post("/items/{item_id}/plex-refresh")
+async def plex_refresh(item_id: int):
+    item = await db.fetchone("SELECT plex_key, title FROM item WHERE id=?", (item_id,))
+    conn = await library.plex_connection()
+    if not item or not conn:
+        raise HTTPException(404, "Item or Plex not found")
+    try:
+        await client_for(conn).request("PUT", f"/library/metadata/{item['plex_key']}/refresh", log=True,
+                                       item_id=item_id, describe=f"Refresh metadata for “{item['title']}” in Plex")
+    except ServiceError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- plex libraries
+
+@router.get("/plex/sections")
+async def plex_sections():
+    conn = await library.plex_connection()
+    if not conn:
+        return []
+    try:
+        live = await client_for(conn).sections()
+        sections = [{"key": str(s["key"]), "title": s.get("title"), "type": s.get("type"),
+                     "locations": [l.get("path") for l in s.get("Location", []) or []]}
+                    for s in live if s.get("type") in ("movie", "show")]
+    except ServiceError:
+        sections = await db.get_setting("plex_sections") or []
+    excluded = set(map(str, await db.get_setting("plex_excluded_sections") or []))
+    counts = {r["plex_section"]: r["n"] for r in await db.fetchall(
+        "SELECT plex_section, count(*) AS n FROM item WHERE kind IN ('movie','show') GROUP BY plex_section")}
+    return [{**s, "included": s["key"] not in excluded, "items": counts.get(s["key"], 0)} for s in sections]

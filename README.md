@@ -48,6 +48,9 @@ Curatarr's settings.
 
 ## Roadmap
 
+- [x] **Unmatched**: Plex compared with Radarr/Sonarr and the disk by id and by file; wrong matches,
+  merged files, unmatched titles, downloads missing in Plex, unmanaged folders, duplicates
+- [x] **Choose Plex libraries** to curate; left-out libraries are still used to avoid false "missing"
 - [x] **1. Foundation**: Docker, connections, Plex import, Radarr/Sonarr linking, ffprobe scan, library grid,
   detail pages, live activity log
 - [ ] **2. Metadata**: edit fields and fill gaps, written back to Plex with Plex field locks
@@ -58,8 +61,7 @@ Curatarr's settings.
   keeping HDR10+ and Dolby Vision
 - [ ] **6. Posters via Posterizarr**
 - [ ] **7. Lock**: mark file and subtitles as final; unmonitor in Radarr/Sonarr and stop Bazarr upgrades
-- [ ] **Unmatched**: one matrix of disk, Radarr/Sonarr, Plex and Bazarr per title, matched by id, with
-  wrong matches flagged and fix actions
+- [ ] **Unmatched, next**: fix a wrong match in Plex directly from Curatarr
 
 ## Development
 

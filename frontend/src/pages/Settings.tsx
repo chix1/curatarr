@@ -57,6 +57,7 @@ function Connections() {
               </div>
               <div className="mt-3 space-y-3">
                 {conns.map((c) => <ConnectionRow key={c.id} conn={c} meta={k} />)}
+                {k.kind === 'plex' && conns.some((c) => c.status === 'ok') && <PlexLibraries />}
                 {adding === k.kind && <ConnectionForm meta={k} onDone={() => setAdding(null)} />}
                 {!conns.length && adding !== k.kind && <p className="text-sm text-zinc-500">Not connected</p>}
               </div>
@@ -237,6 +238,41 @@ function CopyRow({ label, value }: { label: string; value: string }) {
       <code className="flex-1 truncate text-zinc-200">{value}</code>
       <button onClick={() => { navigator.clipboard.writeText(value); setCopied(true); setTimeout(() => setCopied(false), 1500) }}
         className="text-zinc-400 hover:text-zinc-100">{copied ? <Check size={15} /> : <Copy size={15} />}</button>
+    </div>
+  )
+}
+
+type PlexSection = { key: string; title: string; type: string; included: boolean; items: number; locations: string[] }
+
+function PlexLibraries() {
+  const { data } = useQuery({ queryKey: ['plex-sections'], queryFn: () => api<PlexSection[]>('/plex/sections') })
+  const save = useMutation({
+    mutationFn: (excluded: string[]) => api('/settings', { method: 'PUT', json: { plex_excluded_sections: excluded } }),
+  })
+  const [pending, setPending] = useState<Record<string, boolean>>({})
+  if (!data?.length) return null
+  const included = (s: PlexSection) => pending[s.key] ?? s.included
+  const dirty = data.some((s) => included(s) !== s.included)
+  return (
+    <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
+      <div className="text-sm font-medium text-zinc-300">Libraries to curate</div>
+      <div className="mt-2 space-y-1.5">
+        {data.map((s) => (
+          <label key={s.key} className="flex cursor-pointer items-center gap-2.5 text-sm">
+            <input type="checkbox" checked={included(s)} onChange={(e) => setPending({ ...pending, [s.key]: e.target.checked })}
+              className="h-4 w-4 accent-amber-500" />
+            <span className={clsx(!included(s) && 'text-zinc-500')}>{s.title}</span>
+            <span className="text-xs text-zinc-500">{s.type === 'movie' ? 'movies' : 'series'}{s.included ? ` · ${s.items}` : ''}</span>
+          </label>
+        ))}
+      </div>
+      {dirty && (
+        <button onClick={() => save.mutate(data.filter((s) => !included(s)).map((s) => s.key), { onSuccess: () => setPending({}) })}
+          disabled={save.isPending} className={clsx(btn, 'mt-3 bg-amber-500 text-zinc-950 hover:bg-amber-400')}>
+          <Check size={15} />Save and sync
+        </button>
+      )}
+      <p className="mt-2 text-xs text-zinc-500">Left-out libraries are not curated, but their titles are not reported as missing in Unmatched.</p>
     </div>
   )
 }

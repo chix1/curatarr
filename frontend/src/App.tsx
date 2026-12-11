@@ -4,6 +4,7 @@ import Layout from './components/Layout'
 import Library from './pages/Library'
 import Detail from './pages/Detail'
 import ActivityPage from './pages/Activity'
+import Unmatched from './pages/Unmatched'
 import SettingsPage from './pages/Settings'
 import { api } from './lib/api'
 import { useLiveEvents } from './lib/live'
@@ -20,6 +21,7 @@ export default function App() {
         <Route path="/movies" element={<Library kind="movie" />} />
         <Route path="/series" element={<Library kind="show" />} />
         <Route path="/item/:id" element={<Detail />} />
+        <Route path="/unmatched" element={<Unmatched />} />
         <Route path="/activity" element={<ActivityPage />} />
         <Route path="/settings" element={<SettingsPage />} />
       </Routes>

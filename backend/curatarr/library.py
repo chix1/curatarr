@@ -96,9 +96,19 @@ async def sync_plex(job: jobs.Job, sync_id: int) -> dict:
     if not conn:
         raise ServiceError("No Plex server configured. Add one under Settings → Connections.")
     plex = client_for(conn)
-    sections = [s for s in await plex.sections() if s.get("type") in ("movie", "show")]
+    identity = await plex.get("/identity")
+    await db.set_setting("plex_machine_id", (identity or {}).get("MediaContainer", {}).get("machineIdentifier"))
+    excluded = set(map(str, await db.get_setting("plex_excluded_sections") or []))
+    all_sections = [s for s in await plex.sections() if s.get("type") in ("movie", "show")]
+    await db.set_setting("plex_sections", [
+        {"key": str(s["key"]), "title": s.get("title"), "type": s.get("type"),
+         "locations": [l.get("path") for l in s.get("Location", []) or []]} for s in all_sections])
+    sections = [s for s in all_sections if str(s["key"]) not in excluded]
+    skipped = [s for s in all_sections if str(s["key"]) in excluded]
     await job.log("plex", f"Reading {len(sections)} libraries from {conn['name']}: "
-                  + ", ".join(s["title"] for s in sections))
+                  + ", ".join(s["title"] for s in sections)
+                  + (f" (left out: {', '.join(s['title'] for s in skipped)})" if skipped else ""))
+    await index_other_sections(plex, skipped)
     counts = {"movie": 0, "show": 0, "episode": 0}
     for s in sections:
         key = s["key"]
@@ -136,6 +146,20 @@ async def sync_plex(job: jobs.Job, sync_id: int) -> dict:
     return counts
 
 
+async def index_other_sections(plex, sections):
+    """Remember only the ids of excluded libraries, so Unmatched doesn't report them as missing."""
+    await db.execute("DELETE FROM plex_other")
+    for s in sections:
+        type_ = None if s["type"] == "movie" else 2
+        async for row in plex.section_items(s["key"], type_=type_):
+            ids = _guids(row)
+            await db.execute_nocommit(
+                "INSERT OR REPLACE INTO plex_other(plex_key, section, kind, title, year, tmdb_id, imdb_id, tvdb_id) "
+                "VALUES (?,?,?,?,?,?,?,?)", (str(row["ratingKey"]), str(s["key"]), s["type"], row.get("title"),
+                                             row.get("year"), ids.get("tmdb"), ids.get("imdb"), ids.get("tvdb")))
+    await db.commit()
+
+
 async def sync_arr(job: jobs.Job):
     """Link Plex items to Radarr movies and Sonarr series. Plex stays the source of the library."""
     for conn in await connections("radarr"):
@@ -153,8 +177,17 @@ async def sync_arr(job: jobs.Job):
             quality = ((mf.get("quality") or {}).get("quality") or {}).get("name")
             statements.append(("UPDATE item SET arr_id=?, arr_monitored=?, arr_path=?, arr_quality=? WHERE id=?",
                                (m["id"], int(bool(m.get("monitored"))), mf.get("path") or m.get("path"), quality, r["id"])))
+        catalog = [("DELETE FROM arr_item WHERE conn_id=?", (conn["id"],))]
+        for m in movies:
+            mf = m.get("movieFile") or {}
+            catalog.append(("INSERT INTO arr_item(conn_id, kind, arr_id, title, year, tmdb_id, imdb_id, title_slug, path, "
+                            "file_path, file_count, size, monitored) VALUES (?, 'movie', ?,?,?,?,?,?,?,?,?,?,?)",
+                            (conn["id"], m["id"], m.get("title"), m.get("year"), _s(m.get("tmdbId")), m.get("imdbId"),
+                             m.get("titleSlug"), m.get("path"), mf.get("path"), 1 if m.get("hasFile") else 0,
+                             mf.get("size") or m.get("sizeOnDisk"), int(bool(m.get("monitored"))))))
+        catalog += await _unmapped_folders(radarr, conn)
         await db.executemany([("UPDATE item SET arr_id=NULL, arr_monitored=NULL, arr_path=NULL, arr_quality=NULL "
-                               "WHERE kind='movie'", ())] + statements)
+                               "WHERE kind='movie'", ())] + statements + catalog)
         await job.log("radarr", f"{conn['name']}: {len(movies)} movies in Radarr, {linked} linked to Plex by TMDB id",
                       level="success")
     for conn in await connections("sonarr"):
@@ -170,10 +203,37 @@ async def sync_arr(job: jobs.Job):
             linked += 1
             statements.append(("UPDATE item SET arr_id=?, arr_monitored=?, arr_path=? WHERE id=?",
                                (s["id"], int(bool(s.get("monitored"))), s.get("path"), r["id"])))
+        catalog = [("DELETE FROM arr_item WHERE conn_id=?", (conn["id"],))]
+        for s_ in series:
+            st = s_.get("statistics") or {}
+            catalog.append(("INSERT INTO arr_item(conn_id, kind, arr_id, title, year, tmdb_id, imdb_id, tvdb_id, title_slug, "
+                            "path, file_count, size, monitored) VALUES (?, 'series', ?,?,?,?,?,?,?,?,?,?,?)",
+                            (conn["id"], s_["id"], s_.get("title"), s_.get("year"), _s(s_.get("tmdbId")), s_.get("imdbId"),
+                             _s(s_.get("tvdbId")), s_.get("titleSlug"), s_.get("path"), st.get("episodeFileCount") or 0,
+                             st.get("sizeOnDisk"), int(bool(s_.get("monitored"))))))
+        catalog += await _unmapped_folders(sonarr, conn)
         await db.executemany([("UPDATE item SET arr_id=NULL, arr_monitored=NULL, arr_path=NULL WHERE kind='show'", ())]
-                             + statements)
+                             + statements + catalog)
         await job.log("sonarr", f"{conn['name']}: {len(series)} series in Sonarr, {linked} linked to Plex by TVDB id",
                       level="success")
+
+
+def _s(v):
+    return str(v) if v not in (None, 0, "") else None
+
+
+async def _unmapped_folders(client, conn):
+    """Folders in Radarr/Sonarr root folders that no movie or series points at."""
+    out = []
+    try:
+        roots = await client.root_folders()
+    except ServiceError:
+        return out
+    for r in roots or []:
+        for f in r.get("unmappedFolders") or []:
+            out.append(("INSERT INTO arr_item(conn_id, kind, title, path) VALUES (?, 'folder', ?, ?)",
+                        (conn["id"], f.get("name"), f.get("path"))))
+    return out
 
 
 async def link_job(job: jobs.Job):
@@ -212,6 +272,8 @@ async def refresh_plex_item(rating_key: str):
         return
     kind = row.get("type")
     section = str(row.get("librarySectionID", ""))
+    if section in set(map(str, await db.get_setting("plex_excluded_sections") or [])):
+        return
     if kind == "movie":
         item_id = await upsert_item(row, "movie", section, sync_id=await _current_sync())
     elif kind == "show":

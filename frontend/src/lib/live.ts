@@ -34,6 +34,7 @@ export function useLiveEvents() {
         qc.invalidateQueries({ queryKey: ['items'] })
       })
       es.addEventListener('library', () => {
+        qc.invalidateQueries({ queryKey: ['plex-sections'] })
         qc.invalidateQueries({ queryKey: ['items'] })
         qc.invalidateQueries({ queryKey: ['item'] })
         qc.invalidateQueries({ queryKey: ['stats'] })
@@ -44,6 +45,7 @@ export function useLiveEvents() {
       })
       es.addEventListener('settings', () => {
         qc.invalidateQueries({ queryKey: ['settings'] })
+        qc.invalidateQueries({ queryKey: ['plex-sections'] })
         qc.invalidateQueries({ queryKey: ['items'] })
         qc.invalidateQueries({ queryKey: ['stats'] })
       })

@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from mock_services import MOVIES, SHOWS  # noqa: E402
+from mock_services import FOREIGN, MOVIES, SHOWS  # noqa: E402
 
 root = Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp/curatarr-media")
 SRT = "1\n00:00:00,500 --> 00:00:01,500\nHej!\n"
@@ -36,6 +36,8 @@ for i, m in enumerate(MOVIES):
     make(p, hdr=(i == 2), subs=(i == 0), codec="libsvtav1" if i == 1 else "libx264")
     if i == 0:
         p.with_name(p.stem + ".sv.srt").write_text(SRT)
+for m in FOREIGN:
+    make(root / m["file"])
 for s in SHOWS:
     for season, ep, _ in s["episodes"]:
         p = root / "tv" / s["title"] / f"Season {season:02d}" / f"{s['title']} - S{season:02d}E{ep:02d}.mkv"
