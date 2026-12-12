@@ -66,7 +66,7 @@ def tools() -> dict:
     return {
         "subcleaner": {"installed": subcleaner_path().exists(), "what": "Removes ads (Swedish and English profiles)",
                        "note": "No licence, so it can't ship in the image; downloaded from GitHub into /config on request"},
-        "cleanit": {"installed": bool(shutil.which("cleanit")), "what": "OCR errors (English), hearing-impaired cues, spacing and punctuation (Curatarr's rule set)"},
+        "cleanit": {"installed": bool(shutil.which("cleanit")), "what": "OCR errors (English) and hearing-impaired cues; tidy-up rules can be compared side by side"},
         "ffsubsync": {"installed": bool(shutil.which("ffsubsync")), "what": "Timing and framerate, against another subtitle of the same title"},
     }
 
@@ -289,7 +289,7 @@ async def propose(job: jobs.Job, sub_id: int) -> str:
         steps.append({"tool": tool, "what": what, "changed": len(ch), "changes": ch[:200]})
         current = nxt
 
-    await job.set_total(5)
+    await job.set_total(4)
     if subcleaner_path().exists():
         await job.advance(0, message="subcleaner: ads")
         await step(1, "subcleaner", "Ads", lambda f: [sys.executable, str(subcleaner_path()), str(f), "-l", lang, "--no-log", "--silent"])
@@ -302,15 +302,13 @@ async def propose(job: jobs.Job, sub_id: int) -> str:
     if lang == "en":
         await step(2, "cleanit", "OCR errors", lambda f: ["cleanit", "-l", lang, "-t", "ocr", str(f)])
     await step(3, "cleanit", "Hearing-impaired cues", lambda f: ["cleanit", "-l", lang, "-t", "no-sdh", str(f)])
-    # Curatarr's own pick of tidy-up rules, run by cleanit: spaces before punctuation and inside
-    # quotes, double spaces, missing spaces after commas and full stops, dialogue dashes.
-    await step(4, "cleanit", "Spacing and punctuation",
-               lambda f: ["cleanit", "-c", str(TIDY_RULES), "-l", lang, "-t", "curatarr-tidy", str(f)])
+    # Spacing and punctuation (cleanit's tidy, or Curatarr's own rule set) is not part of this yet:
+    # both are only shown side by side via compare_tidy() until they have been tested on real files.
     await job.advance(1, message="ffsubsync")
     ref, ref_name, trusted = await _reference(sub)
     sync = {"tool": "ffsubsync", "what": "Timing"}
     if ref:
-        out_file = work / f"step5.{lang}.srt"
+        out_file = work / f"step4.{lang}.srt"
         code, out = await _run(["ffsubsync", str(ref), "-i", str(current), "-o", str(out_file)], cwd=work, timeout=900)
         off = re.search(r"offset seconds:\s*(-?[\d.]+)", out)
         scale = re.search(r"framerate scale factor:\s*([\d.]+)", out)
@@ -354,6 +352,90 @@ async def propose(job: jobs.Job, sub_id: int) -> str:
     await job.log("subtitles", msg, level="success", item_id=sub["item_id"])
     events.item_changed(sub["item_id"], None)
     return msg
+
+
+_RULE_HEADER = re.compile(r"^\s*<([^<>]+)>\s*$")
+_STAMP = re.compile(r"(\d\d:\d\d:\d\d,\d{3}) -->")
+
+
+def _rules_per_cue(debug: str) -> dict[float, list[str]]:
+    """cleanit --debug prints '<rule[tag]> …' above each changed cue's timestamps."""
+    out: dict[float, list[str]] = {}
+    lines = debug.splitlines()
+    for i, line in enumerate(lines[:-1]):
+        if not _RULE_HEADER.match(line):
+            continue
+        m = _STAMP.search(lines[i + 1])
+        if not m:
+            continue
+        h, mi, rest = m.group(1).split(":")
+        sec, ms = rest.split(",")
+        t = round(int(h) * 3600 + int(mi) * 60 + int(sec) + int(ms) / 1000, 2)
+        names = [re.sub(r"\[[^\]]*\]$", "", n) for n in _RULE_HEADER.match(line).group(1).split()]
+        out.setdefault(t, [])
+        out[t] += [n for n in names if n not in out[t]]
+    return out
+
+
+async def compare_tidy(sub_id: int) -> dict:
+    """Run cleanit's own tidy rules and Curatarr's rule set on the same copy of a subtitle and show
+    what each would change. Nothing is saved: this is only for judging the rules."""
+    sub = await db.fetchone("SELECT * FROM subtitle WHERE id=?", (sub_id,))
+    if not sub:
+        raise LookupError("Subtitle not found")
+    src, _ = await _source(sub)
+    work = _config() / "work" / f"tidy-{sub_id}"
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True)
+    lang = (sub["language"] or "en")[:2]
+    import ftfy
+    import pysubs2
+    raw = src.read_bytes()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("cp1252", "replace")
+    text = ftfy.fix_text(text, uncurl_quotes=False, fix_character_width=False, fix_latin_ligatures=False)
+    base = work / f"base.{lang}.srt"
+    pysubs2.SSAFile.from_string(text).save(str(base), format_="srt", encoding="utf-8")
+    original = _cues(base)
+
+    variants = {
+        "cleanit": ["cleanit", "--debug", "-l", lang, "-t", "tidy"],
+        "curatarr": ["cleanit", "--debug", "-c", str(TIDY_RULES), "-l", lang, "-t", "curatarr-tidy"],
+    }
+
+    async def run(name: str, args: list[str]):
+        f = work / f"{name}.{lang}.srt"
+        shutil.copy(base, f)
+        code, out = await _run(args + [str(f)], cwd=work, timeout=300)
+        if code != 0:
+            return name, None, {}, out[-400:]
+        return name, _cues(f), _rules_per_cue(out), None
+
+    results = await asyncio.gather(*(run(n, a) for n, a in variants.items()))
+    rows: dict[tuple, dict] = {}
+    summary = {}
+    for name, cues, rules, err in results:
+        if err:
+            summary[name] = {"error": err}
+            continue
+        changes = diff_cues(original, cues, limit=5000)
+        summary[name] = {"changed": len(changes)}
+        for c in changes:
+            key = (c["t"], c["old"]) if c["old"] is not None else (c["t"], None, name)
+            row = rows.setdefault(key, {"t": c["t"], "original": c["old"], "cleanit": None, "curatarr": None,
+                                        "cleanit_rules": [], "curatarr_rules": []})
+            row[name] = c["new"] if c["new"] is not None else ""
+            row[f"{name}_rules"] = rules.get(c["t"], [])
+    out = sorted(rows.values(), key=lambda r: r["t"])
+    for r in out:
+        r["same"] = r["cleanit"] == r["curatarr"]
+    summary["differ"] = sum(1 for r in out if not r["same"])
+    summary["lines"] = len(original)
+    shutil.rmtree(work, ignore_errors=True)
+    return {"subtitle_id": sub_id, "language": lang, "summary": summary, "rows": out}
 
 
 def _cues_from_text(text: str) -> list:

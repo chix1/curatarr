@@ -38,6 +38,7 @@ export default function SubtitleTracks({ itemId, kind, languages, subLangs }:
   const fixFor = (id: number) => (fixes.data ?? []).find((f) => f.subtitle_id === id)
   const [shown, setShown] = useState<Set<string>>(new Set())
   const [open, setOpen] = useState<Set<number>>(new Set())
+  const [cmp, setCmp] = useState<number | null>(null)
   const toggle = (id: number) => setOpen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n })
 
   const labels = ov.data?.labels ?? {}
@@ -133,6 +134,11 @@ export default function SubtitleTracks({ itemId, kind, languages, subLangs }:
                                 <Sparkles size={12} className={clsx(fixing && 'animate-pulse')} />{fixing ? 'Working…' : 'Clean & sync'}
                               </button>
                             )}
+                            {canFix && (
+                              <button onClick={() => setCmp(cmp === t.id ? null : t.id)}
+                                title="Show side by side what cleanit's tidy rules and Curatarr's own rules would change. Nothing is saved."
+                                className={clsx('hover:text-zinc-100', cmp === t.id ? 'text-zinc-100' : 'text-zinc-400')}>{cmp === t.id ? 'Hide tidy' : 'Compare tidy'}</button>
+                            )}
                             {(issues.length > 0 || t.status === 'ok') && (
                               <button onClick={() => toggle(t.id)} className="text-zinc-400 hover:text-zinc-100">{isOpen ? 'Hide' : 'Details'}</button>
                             )}
@@ -156,6 +162,13 @@ export default function SubtitleTracks({ itemId, kind, languages, subLangs }:
                         <tr className="bg-zinc-900/60">
                           <td colSpan={head.length} className="px-3 pb-3 pt-1">
                             <Details t={t} labels={labels} lab={lab} issues={issues} />
+                          </td>
+                        </tr>
+                      )}
+                      {cmp === t.id && (
+                        <tr>
+                          <td colSpan={head.length} className="px-3 pb-3 pt-1">
+                            <TidyCompare subId={t.id} />
                           </td>
                         </tr>
                       )}
@@ -226,20 +239,38 @@ function Details({ t, labels, lab, issues }: { t: SubTrack; labels: Record<strin
 }
 
 /** Old and new line with only the characters that differ marked: red what goes, green what comes. */
+/** Character-level differences (longest common subsequence), so several small changes on one
+ *  line are each marked on their own. Spaces are shown as ␣ where they were added or removed. */
+function charDiff(a: string, b: string): { op: '=' | '-' | '+'; s: string }[] {
+  if (a.length * b.length > 250_000) return [{ op: '-', s: a }, { op: '+', s: b }]
+  const n = a.length, m = b.length
+  const L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1))
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
+    L[i][j] = a[i] === b[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1])
+  const out: { op: '=' | '-' | '+'; s: string }[] = []
+  const push = (op: '=' | '-' | '+', c: string) => {
+    const last = out[out.length - 1]
+    if (last && last.op === op) last.s += c
+    else out.push({ op, s: c })
+  }
+  let i = 0, j = 0
+  while (i < n && j < m) {
+    if (a[i] === b[j]) { push('=', a[i]); i++; j++ }
+    else if (L[i + 1][j] >= L[i][j + 1]) { push('-', a[i]); i++ }
+    else { push('+', b[j]); j++ }
+  }
+  while (i < n) push('-', a[i++])
+  while (j < m) push('+', b[j++])
+  return out
+}
+
 function CharDiff({ a, b }: { a: string; b: string }) {
-  let p = 0
-  while (p < a.length && p < b.length && a[p] === b[p]) p++
-  let q = 0
-  while (q < a.length - p && q < b.length - p && a[a.length - 1 - q] === b[b.length - 1 - q]) q++
-  const pre = a.slice(0, p), suf = a.slice(a.length - q)
-  const gone = a.slice(p, a.length - q), came = b.slice(p, b.length - q)
   const show = (t: string) => t.replace(/ /g, '␣')
   return (
     <>
-      {pre}
-      {gone && <span className="rounded bg-red-500/30 text-red-100 line-through decoration-red-300/60">{show(gone)}</span>}
-      {came && <span className="rounded bg-emerald-500/30 text-emerald-100">{show(came)}</span>}
-      {suf}
+      {charDiff(a, b).map((p, k) => p.op === '=' ? <Fragment key={k}>{p.s}</Fragment>
+        : p.op === '-' ? <span key={k} className="rounded bg-red-500/30 text-red-100 line-through decoration-red-300/60">{show(p.s)}</span>
+        : <span key={k} className="rounded bg-emerald-500/30 text-emerald-100">{show(p.s)}</span>)}
     </>
   )
 }
@@ -308,6 +339,79 @@ function Proposal({ fx, labUrl, busy, onAction, onRedo }:
             <button onClick={() => setAll(!all)} className="text-zinc-500 hover:text-zinc-200">{all ? 'Show fewer' : `Show all ${fx.changes.length} changes`}</button>
           )}
         </div>
+      )}
+    </div>
+  )
+}
+
+type TidyRow = { t: number; original: string | null; cleanit: string | null; curatarr: string | null; cleanit_rules: string[]; curatarr_rules: string[]; same: boolean }
+type TidyResult = { language: string; summary: { lines: number; differ: number; cleanit?: { changed?: number; error?: string }; curatarr?: { changed?: number; error?: string } }; rows: TidyRow[] }
+type TidyFilter = 'differ' | 'all' | 'cleanit' | 'curatarr'
+
+/** cleanit's own tidy rules next to Curatarr's rule set, run on the same copy. Nothing is saved. */
+function TidyCompare({ subId }: { subId: number }) {
+  const q = useQuery({ queryKey: ['tidy-compare', subId], queryFn: () => api<TidyResult>(`/subtitles/${subId}/tidy-compare`), staleTime: 0, gcTime: 0 })
+  const [filter, setFilter] = useState<TidyFilter>('differ')
+  const [all, setAll] = useState(false)
+  if (q.isLoading) return <div className="text-xs text-zinc-400">Running both rule sets…</div>
+  if (q.error || !q.data) return <div className="text-xs text-red-300">{String((q.error as Error)?.message ?? 'Failed')}</div>
+  const d = q.data
+  const rows = d.rows.filter((r) => filter === 'all' ? true : filter === 'differ' ? !r.same
+    : filter === 'cleanit' ? r.cleanit != null && r.curatarr == null : r.curatarr != null && r.cleanit == null)
+  const shown = all ? rows : rows.slice(0, 40)
+  const only = (a: string | null, b: string | null) => d.rows.filter((r) => r[a as 'cleanit'] != null && r[b as 'cleanit'] == null).length
+  const chips: [TidyFilter, string, number][] = [
+    ['differ', 'Different result', d.summary.differ], ['all', 'All changes', d.rows.length],
+    ['cleanit', 'Only cleanit', only('cleanit', 'curatarr')], ['curatarr', 'Only Curatarr', only('curatarr', 'cleanit')],
+  ]
+  const cell = (orig: string | null, val: string | null, rules: string[]) => val == null
+    ? <span className="text-zinc-600">unchanged</span>
+    : (
+      <>
+        <div className="whitespace-pre-wrap text-zinc-300">{val === '' ? <span className="text-red-300">line removed</span> : orig != null ? <CharDiff a={orig} b={val} /> : val}</div>
+        {rules.length > 0 && <div className="mt-0.5 font-mono text-[10px] text-zinc-500">{rules.join(' · ')}</div>}
+      </>
+    )
+  const err = (v?: { error?: string }) => v?.error && <span className="text-red-300">failed</span>
+  return (
+    <div className="rounded-lg border border-zinc-700 bg-zinc-900/60 p-3">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+        <span className="font-medium text-zinc-200">Tidy-up comparison</span>
+        <span className="text-xs text-zinc-400">{d.summary.lines} lines · cleanit tidy {err(d.summary.cleanit) ?? `${d.summary.cleanit?.changed ?? 0} changed`} · Curatarr {err(d.summary.curatarr) ?? `${d.summary.curatarr?.changed ?? 0} changed`} · nothing is saved</span>
+        <button onClick={() => q.refetch()} className="ml-auto flex items-center gap-1 text-xs text-zinc-400 hover:text-zinc-100"><RefreshCcw size={12} />Run again</button>
+      </div>
+      <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
+        {chips.map(([k, label, n]) => (
+          <button key={k} onClick={() => { setFilter(k); setAll(false) }}
+            className={clsx('rounded-full border px-2 py-0.5', filter === k ? 'border-amber-400 text-amber-200' : 'border-zinc-700 text-zinc-400 hover:border-zinc-500')}>
+            {label} {n}
+          </button>
+        ))}
+      </div>
+      {rows.length === 0 ? <div className="mt-2 text-xs text-zinc-500">Nothing here.</div> : (
+        <table className="mt-2 w-full table-fixed text-xs">
+          <thead>
+            <tr className="text-left text-zinc-500">
+              <th className="w-16 pb-1 font-normal">Time</th>
+              <th className="pb-1 font-normal">Original</th>
+              <th className="pb-1 font-normal">cleanit tidy</th>
+              <th className="pb-1 font-normal">Curatarr</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((r, i) => (
+              <tr key={i} className="border-t border-zinc-800 align-top">
+                <td className="py-1 pr-2 font-mono text-zinc-500">{fmtTime(r.t)}</td>
+                <td className="whitespace-pre-wrap py-1 pr-3 text-zinc-400">{r.original ?? <span className="text-zinc-600">(new line)</span>}</td>
+                <td className="py-1 pr-3">{cell(r.original, r.cleanit, r.cleanit_rules)}</td>
+                <td className="py-1">{cell(r.original, r.curatarr, r.curatarr_rules)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {rows.length > 40 && (
+        <button onClick={() => setAll(!all)} className="mt-1 text-xs text-zinc-500 hover:text-zinc-200">{all ? 'Show fewer' : `Show all ${rows.length}`}</button>
       )}
     </div>
   )

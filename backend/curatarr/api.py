@@ -1016,6 +1016,15 @@ async def subtitle_fix(sub_id: int):
                                        item_id=row["item_id"], exclusive=False)}
 
 
+@router.get("/subtitles/{sub_id}/tidy-compare")
+async def subtitle_tidy_compare(sub_id: int):
+    from . import subfix
+    try:
+        return await subfix.compare_tidy(sub_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from e
+
+
 @router.get("/items/{item_id}/subtitles/proposals")
 async def item_subtitle_proposals(item_id: int):
     from . import subfix
