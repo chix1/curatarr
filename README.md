@@ -96,9 +96,14 @@ Curatarr's settings.
   no licence to ship), cleanit (OCR errors in English, tidy-up, hearing-impaired cues, styling), ffsubsync (timing and
   framerate against an embedded subtitle of the same file; any language works, it compares timing only). Each step's
   changes are listed, the proposal can be played in the lab, and saving keeps the original in /config/backup (undo).
-  Bazarr and Plex are told about the new file.
-- [ ] **Clean-up**: remove the extra subtitles once a language is approved (via Bazarr), and have Muxarr drop the
-  embedded ones
+  Bazarr and Plex are told about the new file. Tidy-up rules (cleanit's own and Curatarr's) can be compared side by
+  side before either is used.
+- [x] **Clean-up of external files**: duplicates and SDH copies of the subtitle that stays, forced and other versions
+  once that one is approved, and languages you don't keep. Removed through Bazarr's API (it logs it and tells Plex),
+  with a copy in /config/trash for a set number of days; a file put back is never removed again. Per title, for all
+  titles, or as an automation (off by default).
+- [ ] **Clean-up of embedded tracks**: removing them means rewriting the video file; Muxarr only works from its own
+  profile, so this needs its own step
 - [ ] **Translation** of approved English to Swedish where none exists (Lingarr, approved by hand)
 - [ ] **Deep HDR read** for HDR files only: HDR10+ dynamic metadata, MaxCLL/MaxFALL, mastering display,
   Dolby Vision FEL/MEL and CM version

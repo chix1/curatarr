@@ -1016,6 +1016,42 @@ async def subtitle_fix(sub_id: int):
                                        item_id=row["item_id"], exclusive=False)}
 
 
+@router.get("/items/{item_id}/subtitles/cleanup")
+async def item_subtitle_cleanup(item_id: int):
+    from . import subclean
+    return await subclean.candidates(item_id)
+
+
+@router.post("/items/{item_id}/subtitles/cleanup")
+async def item_subtitle_cleanup_run(item_id: int, body: dict | None = None):
+    from . import subclean
+    ids = (body or {}).get("ids")
+    return {"job_id": await jobs.start(f"subclean:{item_id}", "Remove extra subtitles",
+                                       lambda job: subclean.remove(job, item_id, [int(i) for i in ids] if ids else None),
+                                       item_id=item_id, exclusive=False)}
+
+
+@router.get("/subtitles/cleanup")
+async def subtitle_cleanup_overview():
+    from . import subclean
+    return await subclean.overview()
+
+
+@router.post("/subtitles/cleanup")
+async def subtitle_cleanup_all():
+    from . import subclean
+    return {"job_id": await jobs.start("subclean", "Remove extra subtitles", subclean.remove_all)}
+
+
+@router.post("/subtitles/trash/{trash_id}/restore")
+async def subtitle_trash_restore(trash_id: int):
+    from . import subclean
+    try:
+        return await subclean.restore(trash_id)
+    except LookupError as e:
+        raise HTTPException(409, str(e)) from e
+
+
 @router.get("/subtitles/{sub_id}/tidy-compare")
 async def subtitle_tidy_compare(sub_id: int):
     from . import subfix

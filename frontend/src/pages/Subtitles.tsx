@@ -4,8 +4,9 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import clsx from 'clsx'
 import { Captions, Play, Search } from 'lucide-react'
 import { api } from '../lib/api'
-import { ISSUE_ORDER, issueText, type Band, type SubListItem, type SubOverview } from '../lib/subs'
+import { ISSUE_ORDER, issueText, type Band, type CleanupOverview, type SubListItem, type SubOverview } from '../lib/subs'
 import { ScorePill } from '../components/SubtitleGrade'
+import { CleanupList } from '../components/SubtitleCleanup'
 
 export default function Subtitles() {
   const [params, setParams] = useSearchParams()
@@ -14,10 +15,12 @@ export default function Subtitles() {
   const issue = params.get('issue') ?? ''
   const language = params.get('lang') ?? ''
   const auto = params.get('auto') === '1'
+  const extras = params.get('view') === 'extras'
   const [q, setQ] = useState('')
   const [limit, setLimit] = useState(100)
   const set = (patch: Record<string, string | null>) => {
     const next = new URLSearchParams(params)
+    if (!('view' in patch)) next.delete('view')
     for (const [k, v] of Object.entries(patch)) (v ? next.set(k, v) : next.delete(k))
     setParams(next); setLimit(100)
   }
@@ -28,6 +31,7 @@ export default function Subtitles() {
     queryFn: () => api<{ total: number; items: SubListItem[] }>(
       `/subtitles?band=${band}&issue=${issue}&language=${language}&q=${encodeURIComponent(q)}&limit=${limit}${auto ? '&auto=true' : ''}${approvedOnly ? '&approved=true' : ''}`),
   })
+  const clean = useQuery({ queryKey: ['subclean-overview'], queryFn: () => api<CleanupOverview>('/subtitles/cleanup') })
   const analyse = useMutation({ mutationFn: () => api('/subtitles/analyse', { method: 'POST' }) })
 
   const o = ov.data
@@ -50,17 +54,20 @@ export default function Subtitles() {
         <p className="mt-2 text-sm text-amber-400">Word lists are missing in this container; spelling and language checks are skipped.</p>
       )}
 
-      <div className="mt-5 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
-        <Tile label="Good (90+)" value={g.green} tone="good" active={band === 'green' && !auto && !approvedOnly} onClick={() => set({ band: 'green', auto: null, issue: null, approved: null })} />
-        <Tile label="Fixable automatically" value={o?.auto_fixable} active={auto} onClick={() => set({ auto: '1', band: ALL, issue: null, approved: null })} />
-        <Tile label="To review (below 90)" value={review} tone="warn" active={band === 'yellow,orange,red' && !auto && !issue && !approvedOnly} onClick={() => set({ band: null, auto: null, issue: null, approved: null })} />
-        <Tile label="Approved" value={o?.approved} tone="good" active={approvedOnly} onClick={() => set({ approved: '1', band: ALL, auto: null, issue: null })} />
+      <div className="mt-5 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-8">
+        <Tile label="Good (90+)" value={g.green} tone="good" active={band === 'green' && !auto && !approvedOnly && !extras} onClick={() => set({ band: 'green', auto: null, issue: null, approved: null })} />
+        <Tile label="Fixable automatically" value={o?.auto_fixable} active={auto && !extras} onClick={() => set({ auto: '1', band: ALL, issue: null, approved: null })} />
+        <Tile label="To review (below 90)" value={review} tone="warn" active={band === 'yellow,orange,red' && !auto && !issue && !approvedOnly && !extras} onClick={() => set({ band: null, auto: null, issue: null, approved: null })} />
+        <Tile label="Approved" value={o?.approved} tone="good" active={approvedOnly && !extras} onClick={() => set({ approved: '1', band: ALL, auto: null, issue: null })} />
         {Object.entries(o?.missing ?? {}).map(([l, n]) => (
           <Tile key={l} label={`Missing ${l.toUpperCase()}`} value={n} tone={n ? 'bad' : 'good'} />
         ))}
+        <Tile label="Extra files to remove" value={clean.data?.ready} hint={clean.data?.waiting ? `+${clean.data.waiting} waiting` : undefined}
+          tone={clean.data?.ready ? 'warn' : 'good'} active={extras} onClick={() => set({ view: extras ? null : 'extras' })} />
         <Tile label="Not read yet" value={(o?.files_pending ?? 0) + (o?.embedded_unread ?? 0)} hint="files / embedded" />
       </div>
 
+      {extras ? <CleanupList /> : (<>
       <div className="mt-5 flex flex-wrap items-center gap-1.5">
         {([['green', '90+'], ['yellow', '75–89'], ['orange', '50–74'], ['red', 'below 50']] as [Band, string][]).map(([b, label]) => (
           <Chip key={b} active={band === b} onClick={() => set({ band: band === b ? null : b, auto: null, approved: null })}>
@@ -94,6 +101,7 @@ export default function Subtitles() {
           Show more ({list.data.total - list.data.items.length} left)
         </button>
       )}
+      </>)}
     </div>
   )
 }

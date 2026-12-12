@@ -7,6 +7,7 @@ Point Curatarr at http://localhost:32400 (token: dev) and http://localhost:7878 
 Radarr and Sonarr.
 """
 import io
+import os
 import sys
 
 import uvicorn  # dev only
@@ -505,10 +506,44 @@ BZ = {"profiles": [{"profileId": 1, "name": "Swedish + English", "items": [{"lan
       "movies": {}, "series": {}, "history": {}}
 
 
+def _bz_movie_file(rid: int) -> str | None:
+    """The movie file Radarr has for this id, as Bazarr sees it (same root as Radarr: /movies)."""
+    for i, m in enumerate(MOVIES):
+        if (rid == 50 and m["title"] == "Dune") or (i + 1 == rid and m.get("tmdb") and m["title"] != "Dune"):
+            return f"/movies/{m['file']}"
+    return None
+
+
+def _bz_local(path: str) -> str:
+    return os.path.join(MEDIA, path[len("/movies/"):]) if path.startswith("/movies/") else path
+
+
+def _bz_sidecars(rid: int) -> list[dict]:
+    video = _bz_movie_file(rid)
+    if not video:
+        return [{"code2": "sv", "path": f"/movies/{rid}.sv.srt", "forced": False, "hi": False}]
+    folder, stem = os.path.dirname(video), os.path.splitext(os.path.basename(video))[0]
+    out = []
+    try:
+        names = sorted(os.listdir(_bz_local(folder)))
+    except OSError:
+        names = []
+    for n in names:
+        if not n.startswith(stem + ".") or not n.lower().endswith((".srt", ".ass", ".ssa", ".sub", ".sup", ".vtt")):
+            continue
+        parts = n[len(stem) + 1:].lower().split(".")[:-1]
+        lang = next((x for x in parts if len(x) in (2, 3) and x.isalpha() and x not in ("hi", "cc")), None)
+        if lang:
+            out.append({"code2": lang[:2], "path": f"{folder}/{n}", "forced": "forced" in parts,
+                        "hi": "hi" in parts or "sdh" in parts or "cc" in parts, "file_size": os.path.getsize(_bz_local(f"{folder}/{n}"))})
+    return out
+
+
 def _bz_movie(rid: int) -> dict:
-    return BZ["movies"].setdefault(rid, {"radarrId": rid, "title": f"Movie {rid}", "profileId": 1,
-                                         "subtitles": [{"code2": "sv", "path": f"/movies/{rid}.sv.srt", "forced": False, "hi": False}],
-                                         "missing_subtitles": [{"code2": "en", "forced": False, "hi": False}]})
+    m = BZ["movies"].setdefault(rid, {"radarrId": rid, "title": f"Movie {rid}", "profileId": 1,
+                                      "missing_subtitles": [{"code2": "en", "forced": False, "hi": False}]})
+    m["subtitles"] = _bz_sidecars(rid)
+    return m
 
 
 def _bz_form(request_form, request_query):
@@ -539,6 +574,23 @@ async def bz_movies_profile(request: Request):
     m = _bz_movie(int(form["radarrid"]))
     m["profileId"] = None if form["profileid"] in ("none", "", "None") else int(form["profileid"])
     m["missing_subtitles"] = [] if m["profileId"] is None else [{"code2": "en", "forced": False, "hi": False}]
+    return Response(status_code=204)
+
+
+@bazarr.delete("/api/movies/subtitles")
+async def bz_movie_delete(request: Request):
+    """Like Bazarr: the path must be one of the movie's known subtitles; the file is removed and logged."""
+    form = _bz_form(await request.form(), request.query_params)
+    for k in ("radarrid", "language", "forced", "hi", "path"):
+        if k not in form:
+            return Response(f"Missing {k}", status_code=400)
+    rid = int(form["radarrid"])
+    if form["path"] not in {x["path"] for x in _bz_sidecars(rid)}:
+        return Response("Subtitles file not found or permission issue.", status_code=500)
+    os.remove(_bz_local(form["path"]))
+    _bz_hist(("m", rid)).insert(0, {
+        "action": 2, "language": {"code2": form["language"]}, "timestamp": "just now", "provider": None, "score": None,
+        "description": f"{form['language']} subtitles deleted from disk.", "subtitles_path": form["path"]})
     return Response(status_code=204)
 
 

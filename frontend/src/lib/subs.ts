@@ -76,3 +76,15 @@ export const ROLE_LABEL: Record<string, string> = {
   duplicate: 'Same text as the chosen one', sdh_copy: 'SDH version of the chosen one', forced: 'Forced (not needed)',
   alternative: 'Alternative', image: 'Image subtitle', unread: 'Embedded, not read yet', unwanted: 'Language not wanted',
 }
+
+export type CleanupEntry = {
+  subtitle_id: number; kind: 'external' | 'embedded'; name: string; language: string | null; role: string; reason: string
+  same_as_winner: number | null; keeps: string | null; ready: boolean; why_not: string | null
+}
+export type TrashEntry = { id: number; name: string; language: string | null; role: string; reason: string; via: 'bazarr' | 'curatarr'; removed_at: string }
+export type Cleanup = { external: CleanupEntry[]; embedded: CleanupEntry[]; trash: TrashEntry[]; ready: number }
+export type CleanupTitle = {
+  id: number; title: string; year: number | null; kind: string; season: number | null; episode: number | null; show_title: string | null
+  ready: number; waiting: number; files: Pick<CleanupEntry, 'name' | 'language' | 'role' | 'reason' | 'ready' | 'why_not'>[]
+}
+export type CleanupOverview = { titles: CleanupTitle[]; ready: number; waiting: number; in_trash: number; trash_days: number }

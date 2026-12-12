@@ -7,6 +7,7 @@ import { api } from '../lib/api'
 import { ISSUE_ORDER, ROLE_LABEL, fmtTime, issueText, type BazarrResult, type BazarrStatus, type SubFix, type SubOverview, type SubTrack } from '../lib/subs'
 import { Badge } from './Badges'
 import { ScorePill } from './SubtitleGrade'
+import { CleanupPanel } from './SubtitleCleanup'
 
 const sevTone: Record<string, string> = { high: 'text-red-300', medium: 'text-amber-300', low: 'text-zinc-300', info: 'text-zinc-400' }
 const tick = (b?: boolean) => (b ? <Check size={14} className="text-emerald-400" /> : null)
@@ -201,6 +202,7 @@ export default function SubtitleTracks({ itemId, kind, languages, subLangs }:
       </section>
       {approve.data?.lock?.error && <p className="text-sm text-amber-300">Approved, but Bazarr could not be locked: {approve.data.lock.error}</p>}
 
+      {!isShow && <CleanupPanel itemId={itemId} />}
       <BazarrPanel itemId={itemId} seriesOnly={isShow} />
     </div>
   )
