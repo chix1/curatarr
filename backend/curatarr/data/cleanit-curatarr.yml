@@ -48,6 +48,15 @@ rules:
       - '(?P<x>[\w"”’)\]])(?!(?<=\d)[ \t]+[,;:.][ \t]*\d)[ \t]+(?P<y>[,;:]+|\.(?![ \t]*\.))(?=[\s"”’]|$)'
     replacement: '\g<x>\g<y>'
 
+  curatarr-space-on-wrong-side:
+    <<: *tidy
+    # "Listan :mackor" → "Listan: mackor"  "Vänta !Kom" → "Vänta! Kom"  "hit ,nu" → "hit, nu"
+    # Needs a whole word after (two letters or more), so smileys like ":P" ":D" ":o" stay as they are
+    patterns:
+      - '(?P<x>[[:upper:][:lower:]])[ \t]+(?P<y>[,;:])(?P<z>[[:lower:]]{2})'
+      - '(?P<x>[[:upper:][:lower:]])[ \t]+(?P<y>[!?]+)(?P<z>[[:upper:]]?[[:lower:]]{2})'
+    replacement: '\g<x>\g<y> \g<z>'
+
   curatarr-space-before-final-ellipsis:
     <<: *tidy
     patterns: '(?P<x>\S)[ \t]+(?P<y>\.{3})$'
