@@ -339,7 +339,7 @@ def radarr_movies():
                         "movieFile": {"path": f"/movies/{m['file']}", "quality": {"quality": {"name": "Bluray-2160p"}}}})
             continue
         out.append({"id": i + 1, "title": m["title"], "year": m["year"], "tmdbId": int(m["tmdb"]), "imdbId": m["imdb"],
-                    "monitored": i != 1, "qualityProfileId": 1, "titleSlug": m["title"].lower().replace(" ", "-"),
+                    "monitored": MONITORED.get(("m", i + 1), i != 1), "qualityProfileId": 1, "titleSlug": m["title"].lower().replace(" ", "-"),
                     "path": f"/movies/{m['title']}", "hasFile": True,
                     "movieFile": {"id": 100 + i, "path": f"/movies/{m['file']}", "size": 4_000_000_000, "releaseGroup": "GRP",
                                   "sceneName": f"{m['title']}.2160p.UHD.BluRay.x265-GRP", "dateAdded": "2025-03-01T12:00:00Z",
@@ -361,6 +361,31 @@ def radarr_movies():
 def rootfolders(request: Request):
     return [{"path": "/movies/movies", "unmappedFolders": [{"name": "Loose Folder (2010)",
                                                              "path": "/movies/movies/Loose Folder (2010)"}]}]
+
+
+MONITORED: dict = {}   # changes made through the editor / monitor endpoints
+
+
+@arr.put("/api/v3/movie/editor")
+async def radarr_editor(request: Request):
+    body = await request.json()
+    for mid in body.get("movieIds", []):
+        if "monitored" in body and body["monitored"] is not None:
+            MONITORED[("m", mid)] = bool(body["monitored"])
+    return [m for m in radarr_movies() if m["id"] in body.get("movieIds", [])]
+
+
+@arr.put("/api/v3/episode/monitor")
+async def sonarr_episode_monitor(request: Request):
+    body = await request.json()
+    for eid in body.get("episodeIds", []):
+        MONITORED[("e", eid)] = bool(body["monitored"])
+    return Response(status_code=202)
+
+
+@arr.get("/api/v3/episode/{episode_id}")
+def sonarr_episode(episode_id: int):
+    return {"id": episode_id, "monitored": MONITORED.get(("e", episode_id), True), "hasFile": True}
 
 
 @arr.get("/api/v3/movie/{movie_id}")
@@ -450,7 +475,8 @@ def one_series(series_id: int):
 def sonarr_episodes(seriesId: int):
     out = []
     for i, (season, ep, title) in enumerate(SHOWS[0]["episodes"]):
-        out.append({"id": 500 + i, "seasonNumber": season, "episodeNumber": ep, "title": title, "episodeFileId": 600 + i, "hasFile": True})
+        out.append({"id": 500 + i, "seasonNumber": season, "episodeNumber": ep, "title": title, "episodeFileId": 600 + i, "hasFile": True,
+                    "monitored": MONITORED.get(("e", 500 + i), True)})
     return out
 
 

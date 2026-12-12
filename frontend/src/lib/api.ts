@@ -17,11 +17,12 @@ export type ListItem = {
   dynamic_range?: string | null; video_codec?: string | null; resolution?: string | null; audio_best?: string | null
   cf_score?: number | null; cf_min?: number | null; cf_cutoff?: number | null; cf_below?: number
   rating?: number | null; audience_rating?: number | null; rating_source?: string | null; audience_rating_source?: string | null
+  final_state?: 'ok' | 'changed' | null; final_eps?: number
 }
 
 export type Episode = {
   id: number; title: string; season: number; episode: number; video?: Video | null; audio?: Audio[] | null
-  sub_langs: string[]; probe_status?: string | null; size?: number; plex_path?: string
+  sub_langs: string[]; probe_status?: string | null; size?: number; plex_path?: string; final_state?: 'ok' | 'changed' | null
 }
 
 export type Item = {
@@ -31,6 +32,7 @@ export type Item = {
   arr_path?: string; arr_quality?: string; meta: Record<string, any>; files: MediaFile[]; episodes?: Episode[]
   parent?: { id: number; title: string; year?: number }; parent_id?: number | null; languages: string[]
   links: Record<string, string>
+  final?: { state: 'ok' | 'changed'; locked_at: string; note?: string | null } | null
 }
 
 export type Job = {

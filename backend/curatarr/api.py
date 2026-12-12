@@ -229,6 +229,7 @@ FILTERS = {
     "unmonitored": "arr_monitored=0",
     "missing_meta": "missing_meta=1",
     "cf_below": "cf_below=1",
+    "final": "final_state IS NOT NULL", "not_final": "final_state IS NULL", "final_changed": "final_state='changed'",
 }
 
 
@@ -291,7 +292,8 @@ async def list_items(kind: str = "movie", q: str = "", filter: str = "", sort: s
                    CASE WHEN mf.id IS NULL THEN 0 ELSE {missing} END AS missing_subs,
                    CASE WHEN mf.probe_status IS NULL OR mf.probe_status<>'ok' THEN 1 ELSE 0 END AS not_scanned,
                    CASE WHEN mf.dynamic_range IS NOT NULL AND mf.dynamic_range<>'SDR' THEN 1 ELSE 0 END AS hdr,
-                   CASE WHEN mf.video_codec='AV1' THEN 1 ELSE 0 END AS av1
+                   CASE WHEN mf.video_codec='AV1' THEN 1 ELSE 0 END AS av1,
+                   (SELECT fl.state FROM final_lock fl WHERE fl.item_id=i.id) AS final_state
             FROM item i
             LEFT JOIN media_file mf ON mf.id=(SELECT min(id) FROM media_file WHERE item_id=i.id)
             WHERE i.kind='movie'{track_where}"""
@@ -319,7 +321,13 @@ async def list_items(kind: str = "movie", q: str = "", filter: str = "", sort: s
                    (SELECT count(*) FROM item e JOIN media_file mf ON mf.item_id=e.id
                      WHERE e.parent_id=i.id AND mf.dynamic_range IS NOT NULL AND mf.dynamic_range<>'SDR') AS hdr,
                    (SELECT count(*) FROM item e JOIN media_file mf ON mf.item_id=e.id
-                     WHERE e.parent_id=i.id AND mf.video_codec='AV1') AS av1
+                     WHERE e.parent_id=i.id AND mf.video_codec='AV1') AS av1,
+                   (SELECT count(*) FROM item e JOIN final_lock fl ON fl.item_id=e.id WHERE e.parent_id=i.id) AS final_eps,
+                   CASE WHEN (SELECT count(*) FROM item e WHERE e.parent_id=i.id) > 0 AND NOT EXISTS
+                        (SELECT 1 FROM item e LEFT JOIN final_lock fl ON fl.item_id=e.id WHERE e.parent_id=i.id AND fl.item_id IS NULL)
+                        THEN (CASE WHEN EXISTS (SELECT 1 FROM item e JOIN final_lock fl ON fl.item_id=e.id
+                                                WHERE e.parent_id=i.id AND fl.state='changed') THEN 'changed' ELSE 'ok' END)
+                        ELSE NULL END AS final_state
             FROM item i WHERE i.kind='show'{track_where}"""
     where, params = [], list(cparams)
     if q:
@@ -421,7 +429,7 @@ async def item_detail(item_id: int):
     if item["kind"] == "show":
         eps = await db.fetchall("""
             SELECT e.id, e.title, e.season, e.episode, e.plex_thumb, mf.video, mf.audio, mf.sub_langs,
-                   mf.probe_status, mf.size, mf.plex_path
+                   mf.probe_status, mf.size, mf.plex_path, (SELECT state FROM final_lock WHERE item_id=e.id) AS final_state
             FROM item e LEFT JOIN media_file mf ON mf.id=(SELECT min(id) FROM media_file WHERE item_id=e.id)
             WHERE e.parent_id=? ORDER BY e.season, e.episode""", (item_id,))
         for e in eps:
@@ -432,6 +440,8 @@ async def item_detail(item_id: int):
         parent = await db.fetchone("SELECT id, title, year, plex_art, plex_thumb FROM item WHERE id=?",
                                    (item["parent_id"],))
         item["parent"] = parent
+    fl = await db.fetchone("SELECT state, locked_at, note FROM final_lock WHERE item_id=?", (item_id,))
+    item["final"] = fl
     conns = {c["kind"]: c for c in await db.fetchall("SELECT kind, url FROM connection WHERE enabled=1")}
     item["links"] = {k: v["url"] for k, v in conns.items()}
     return item
@@ -1089,6 +1099,34 @@ async def embedded_strip_overview():
 async def embedded_strip_all():
     from . import subembed
     return {"job_id": await jobs.start("strip", "Remove replaced embedded subtitles", subembed.strip_all)}
+
+
+@router.get("/items/{item_id}/final")
+async def item_final(item_id: int):
+    from . import final
+    try:
+        return await final.checklist(item_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from e
+
+
+@router.post("/items/{item_id}/final")
+async def item_final_set(item_id: int, body: dict = Body()):
+    from . import final
+    try:
+        return await (final.lock(item_id) if body.get("locked", True) else final.unlock(item_id))
+    except LookupError as e:
+        raise HTTPException(409, str(e)) from e
+    except ServiceError as e:
+        raise HTTPException(502, str(e)) from e
+
+
+@router.post("/items/{item_id}/final/episodes")
+async def item_final_series(item_id: int, body: dict | None = None):
+    from . import final
+    only_done = (body or {}).get("only_done", True)
+    return {"job_id": await jobs.start(f"final:{item_id}", "Lock episodes as final",
+                                       lambda job: final.lock_series(job, item_id, only_done), item_id=item_id)}
 
 
 @router.get("/subtitles/cleanup")

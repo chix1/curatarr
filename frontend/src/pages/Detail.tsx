@@ -14,6 +14,7 @@ import FixMatch from '../components/FixMatch'
 import MediaInfo from '../components/MediaInfo'
 import Replace from '../components/Replace'
 import SubtitleTracks from '../components/SubtitleTracks'
+import { FinalButton, FinalSeriesButton } from '../components/FinalLock'
 
 type Tab = 'overview' | 'files' | 'subtitles' | 'episodes' | 'replace' | 'activity'
 
@@ -42,11 +43,13 @@ export default function Detail() {
 
   return (
     <div>
-      <div className="relative overflow-hidden border-b border-zinc-800">
-        {hasArt && item.plex_art && (
-          <img src={imageUrl(item.id, 1280, 'art')} alt="" className="absolute inset-0 h-full w-full object-cover opacity-25 blur-sm" />
-        )}
-        <div className="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/80 to-zinc-950/40" />
+      <div className="relative z-20 border-b border-zinc-800">
+        <div className="absolute inset-0 overflow-hidden">
+          {hasArt && item.plex_art && (
+            <img src={imageUrl(item.id, 1280, 'art')} alt="" className="absolute inset-0 h-full w-full object-cover opacity-25 blur-sm" />
+          )}
+          <div className="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/80 to-zinc-950/40" />
+        </div>
         <div className="relative flex gap-8 px-8 pb-6 pt-5">
           <div className="w-44 shrink-0">
             <Link to={backTo} className="mb-4 inline-flex items-center gap-1 text-sm text-zinc-400 hover:text-zinc-100">
@@ -85,6 +88,7 @@ export default function Detail() {
                   <FlaskConical size={14} />Play in lab
                 </Link>
               )}
+              {item.kind === 'show' ? <FinalSeriesButton item={item} /> : <FinalButton item={item} />}
               <button onClick={() => scan.mutate()} disabled={scan.isPending}
                 className=" inline-flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-sm text-zinc-200 hover:border-zinc-500">
                 <RefreshCcw size={14} className={clsx(scan.isPending && 'animate-spin')} />Rescan files
@@ -216,7 +220,8 @@ function Episodes({ episodes, languages }: { episodes: Episode[]; languages: str
           <h3 className="mb-2 text-sm font-semibold text-zinc-300">{s === 0 ? 'Specials' : `Season ${s}`}</h3>
           <Table head={['Ep', 'Title', 'Video', 'Audio', 'Subtitles', 'Size']} rows={episodes.filter((e) => e.season === s).map((e) => [
             <span className="tabular-nums text-zinc-500">{e.episode}</span>,
-            <Link to={`/item/${e.id}`} className="hover:text-amber-400">{e.title}</Link>,
+            <span className="flex items-center gap-2"><Link to={`/item/${e.id}`} className="hover:text-amber-400">{e.title}</Link>
+              {e.final_state && <Badge tone={e.final_state === 'changed' ? 'warn' : 'good'}>{e.final_state === 'changed' ? 'Final · changed' : 'Final'}</Badge>}</span>,
             e.probe_status === 'ok' ? <span className="flex gap-1">{e.video?.resolution && <Badge>{e.video.resolution}</Badge>}<Badge tone={e.video?.codec_name === 'AV1' ? 'accent' : 'neutral'}>{e.video?.codec_name ?? e.video?.codec}</Badge>{e.video?.dynamic_range && e.video.dynamic_range !== 'SDR' && <Badge tone="warn">{e.video.dynamic_range}</Badge>}</span>
               : <Badge tone="bad">{e.probe_status === 'missing' ? 'No access' : e.probe_status ?? 'Not scanned'}</Badge>,
             (e.audio ?? []).map((a: any) => `${a.language ?? '?'}${a.format ? ` ${a.format}` : ''}`).join(', '),

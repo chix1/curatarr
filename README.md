@@ -125,7 +125,12 @@ Curatarr's settings.
 - [ ] **5. AV1**: quality test with ab-av1 (VMAF) and side-by-side comparison, then encode with SVT-AV1,
   keeping HDR10+ and Dolby Vision
 - [ ] **6. Posters via Posterizarr**
-- [ ] **7. Lock**: mark file and subtitles as final; unmonitor in Radarr/Sonarr and stop Bazarr upgrades
+- [x] **7. Lock as final** (movie or episode): a checklist of what's done (file read, each language's subtitle
+  approved, no extra files, no replaced embedded tracks, no open proposals), then unmonitor in Radarr
+  (`PUT /api/v3/movie/editor`) or Sonarr (`PUT /api/v3/episode/monitor`) and lock in Bazarr. An hourly check
+  unmonitors titles that were monitored again and flags files that changed since; unlocking monitors it again if it
+  was before. Series: lock the episodes that are done in one go. Library badges and filters (final, not final,
+  changed)
 
 ## Development
 

@@ -16,6 +16,9 @@ const FILTERS = [
   { id: 'hdr', label: 'HDR' },
   { id: 'no_arr', label: 'Not in Arr' },
   { id: 'unmonitored', label: 'Unmonitored' },
+  { id: 'final', label: 'Final' },
+  { id: 'not_final', label: 'Not final' },
+  { id: 'final_changed', label: 'Final, file changed' },
   { id: 'plex_unmatched', label: 'Unmatched in Plex' },
 ]
 
@@ -182,7 +185,10 @@ function Card({ item, langs }: { item: ListItem; langs: string[] }) {
 
         <div className="absolute left-1.5 top-1.5 flex flex-col items-start gap-1">
           {!item.plex_matched && <Badge tone="bad">Unmatched</Badge>}
-          {item.arr_monitored === 0 && <Badge tone="info" title="Not monitored in Radarr/Sonarr">Unmonitored</Badge>}
+          {item.final_state === 'changed' ? <Badge tone="warn" title="Locked as final, but the file changed since">Final · changed</Badge>
+            : item.final_state ? <Badge tone="good" title="Locked as final">Final</Badge>
+            : isShow && item.final_eps ? <Badge tone="info">{item.final_eps}/{item.episode_count} final</Badge>
+            : item.arr_monitored === 0 && <Badge tone="info" title="Not monitored in Radarr/Sonarr">Unmonitored</Badge>}
           {item.cf_score != null && (
             <Badge tone={item.cf_score < 0 ? 'bad' : item.cf_below ? 'warn' : 'good'}
               title={`Custom format score${item.cf_cutoff != null ? ` · cutoff ${item.cf_cutoff}` : ''}`}>
