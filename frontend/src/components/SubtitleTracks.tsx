@@ -7,7 +7,7 @@ import { api } from '../lib/api'
 import { ISSUE_ORDER, ROLE_LABEL, fmtTime, issueText, type BazarrResult, type BazarrStatus, type SubFix, type SubOverview, type SubTrack, type TranslateCandidate } from '../lib/subs'
 import { Badge } from './Badges'
 import { ScorePill } from './SubtitleGrade'
-import { CleanupPanel } from './SubtitleCleanup'
+import { CleanupPanel, EmbeddedPanel } from './SubtitleCleanup'
 
 const sevTone: Record<string, string> = { high: 'text-red-300', medium: 'text-amber-300', low: 'text-zinc-300', info: 'text-zinc-400' }
 const tick = (b?: boolean) => (b ? <Check size={14} className="text-emerald-400" /> : null)
@@ -208,6 +208,7 @@ export default function SubtitleTracks({ itemId, kind, languages, subLangs }:
           busy={fixAction.isPending} onAction={(id, action) => fixAction.mutate({ id, action })} />
       )}
       {!isShow && <CleanupPanel itemId={itemId} />}
+      {!isShow && <EmbeddedPanel itemId={itemId} />}
       <BazarrPanel itemId={itemId} seriesOnly={isShow} />
     </div>
   )
@@ -380,6 +381,18 @@ function Proposal({ fx, labUrl, busy, onAction, onRedo }:
             {st.tool === 'lingarr' ? <span>{st.what} ({st.source}), {st.changed} lines{st.missing ? <span className="text-amber-300">, {st.missing} came back empty</span> : null}</span>
               : st.skipped ? <span className="text-zinc-500">skipped: {st.skipped}</span>
               : st.error ? <span className="text-red-300">failed</span>
+              : st.tool === 'alass' ? (st.applied ? (
+                <span className="text-amber-200">
+                  in {st.sections?.length} parts:{' '}
+                  {st.sections?.map((x, k) => (
+                    <Fragment key={k}>
+                      {k > 0 && ' · '}
+                      <Link to={`${labUrl}&t=${Math.max(0, Math.floor(x.from) - 5)}`} className="underline decoration-amber-200/40 hover:text-amber-100"
+                        title="Check this part in the lab">{fmtTime(x.from)}–{fmtTime(x.to)}</Link> {x.delta > 0 ? '+' : ''}{x.delta} s
+                    </Fragment>
+                  ))}
+                </span>
+              ) : <span>{st.note}</span>)
               : st.tool === 'ffsubsync' ? (st.applied ? <span className="text-amber-200">moved {st.offset} s{st.scale && st.scale !== 1 ? `, framerate ×${st.scale}` : ''} to match the {st.reference}</span>
                 : <span>{st.note ?? `in sync with the ${st.reference}`}{st.offset ? ` (${st.offset} s)` : ''}</span>)
               : `${st.changed ?? 0} line${st.changed === 1 ? '' : 's'}`}

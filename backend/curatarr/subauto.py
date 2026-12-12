@@ -70,6 +70,9 @@ def judge(fix: dict, lines_before: int, cfg: dict) -> tuple[bool, str]:
             return False, f"Unusual framerate change (×{scale})"
     elif sync.get("note", "").startswith("Differs"):
         return False, "Timing differs from the other subtitle"
+    parts = next((s for s in steps if s.get("tool") == "alass"), {})
+    if parts.get("applied"):
+        return False, f"Timing would be fixed in {len(parts.get('sections') or [])} parts; check a few places in the lab"
     if fix.get("score_before") is not None and fix.get("score_after") is not None and fix["score_after"] < fix["score_before"]:
         return False, f"Score would go down ({fix['score_before']} → {fix['score_after']})"
     n = max(lines_before, 1)

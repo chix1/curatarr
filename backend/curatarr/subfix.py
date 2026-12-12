@@ -79,13 +79,69 @@ def subcleaner_path() -> Path:
     return _config() / "tools" / "subcleaner" / "subcleaner.py"
 
 
+ALASS_VERSION = "v2.0.0"
+ALASS_URL = f"https://github.com/kaegi/alass/releases/download/{ALASS_VERSION}/alass-linux64"
+
+
+def alass_path() -> Path:
+    return _config() / "tools" / "alass" / "alass"
+
+
 def tools() -> dict:
     return {
         "subcleaner": {"installed": subcleaner_path().exists(), "what": "Removes ads (Swedish and English profiles)",
                        "note": "No licence, so it can't ship in the image; downloaded from GitHub into /config on request"},
         "cleanit": {"installed": bool(shutil.which("cleanit")), "what": "OCR errors (English) and hearing-impaired cues; tidy-up rules can be compared side by side"},
         "ffsubsync": {"installed": bool(shutil.which("ffsubsync")), "what": "Timing and framerate, against another subtitle of the same title"},
+        "alass": {"installed": alass_path().exists(), "what": "Timing that jumps part-way (cut scenes, another release): moves each part on its own",
+                  "note": f"GPL; downloaded from its GitHub release ({ALASS_VERSION}, Linux 64-bit) into /config on request"},
     }
+
+
+async def install_alass() -> dict:
+    import httpx
+    dest = alass_path()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    async with httpx.AsyncClient(timeout=180, follow_redirects=True) as client:
+        resp = await client.get(ALASS_URL)
+        resp.raise_for_status()
+    if not resp.content.startswith(b"\x7fELF"):
+        raise ValueError("The download is not a Linux program")
+    tmp = dest.with_name("alass.new")
+    tmp.write_bytes(resp.content)
+    tmp.chmod(0o755)
+    code, out = await _run([str(tmp), "--help"], timeout=30)
+    if code != 0:
+        tmp.unlink(missing_ok=True)
+        raise ValueError(f"alass doesn't run in this container: {out[-200:]}")
+    os.replace(tmp, dest)
+    await events.log("tools", f"alass {ALASS_VERSION} downloaded from GitHub into /config/tools", level="success")
+    return tools()["alass"]
+
+
+def split_sections(before: list, after: list, min_cues: int = 3, tol: float = 0.3) -> list[dict]:
+    """How alass moved the cues: consecutive runs that moved by about the same amount.
+    Cues are compared by position; alass keeps the number and order of cues."""
+    if len(before) != len(after) or not before:
+        return []
+    deltas = [round(a[0] - b[0], 2) for b, a in zip(before, after)]
+    runs = []
+    for i, d in enumerate(deltas):
+        if runs and abs(d - runs[-1]["delta"]) <= tol:
+            r = runs[-1]
+            r["to"], r["cues"] = before[i][0], r["cues"] + 1
+            r["delta"] = round(r["delta"] + (d - r["delta"]) / r["cues"], 2)
+        else:
+            runs.append({"from": before[i][0], "to": before[i][0], "delta": d, "cues": 1})
+    # fold runs that are too short to be a real section into their neighbour
+    merged = []
+    for r in runs:
+        if merged and (r["cues"] < min_cues or abs(r["delta"] - merged[-1]["delta"]) <= tol):
+            m = merged[-1]
+            m["to"], m["cues"] = r["to"], m["cues"] + r["cues"]
+        else:
+            merged.append(dict(r))
+    return [{"from": round(m["from"], 1), "to": round(m["to"], 1), "delta": m["delta"], "cues": m["cues"]} for m in merged]
 
 
 async def install_subcleaner() -> dict:
@@ -143,7 +199,8 @@ def _fp(row: dict) -> list[int]:
 def plan(rows: list[dict], wanted: list[str]) -> dict:
     """Pick one winner per wanted language and say what every other track is.
 
-    Order of preference: approved > regular (not forced, not SDH) > SDH > forced; then score;
+    Order of preference: approved (an approved external file before an approved embedded track) >
+    regular (not forced, not SDH) > SDH > forced; then score;
     then embedded text (made for this very file) over external. Image subtitles only win when
     nothing else exists, since they can't be checked or cleaned."""
     roles: dict[int, dict] = {}
@@ -157,7 +214,9 @@ def plan(rows: list[dict], wanted: list[str]) -> dict:
 
         def rank(r):
             usable = r["status"] == "ok"
-            return (bool(r.get("approved_at")),
+            approved = bool(r.get("approved_at"))
+            return (approved,
+                    approved and r["kind"] == "external",   # two approved: the external file is the end state
                     usable,
                     not r["forced"],
                     not r["sdh"],
@@ -349,6 +408,31 @@ async def propose(job: jobs.Job, sub_id: int) -> str:
     else:
         sync["skipped"] = "no other subtitle of this file to compare with; check by eye in the lab"
     steps.append(sync)
+
+    # alass: when part of the film is off by a different amount (a cut scene, another release),
+    # one shift for everything can't fix it. Only against an embedded subtitle of this very file.
+    split = {"tool": "alass", "what": "Timing in parts"}
+    if not alass_path().exists():
+        split["skipped"] = "not installed (Settings → Subtitle tools)"
+    elif not (ref and trusted):
+        split["skipped"] = "needs an embedded subtitle of this file to compare with"
+    else:
+        out_file = work / f"step5.{lang}.srt"
+        code, out = await _run([str(alass_path()), str(ref), str(current), str(out_file),
+                                "--encoding-ref", "utf-8", "--encoding-inc", "utf-8"], cwd=work, timeout=900)
+        if code != 0 or not out_file.exists():
+            split["error"] = out[-400:]
+        else:
+            sections = split_sections(_cues(current), _cues(out_file))
+            moved = [x for x in sections if abs(x["delta"]) >= 0.3]
+            split["sections"] = sections
+            if len(sections) > 1 and moved:
+                split.update({"applied": True, "changed": sum(x["cues"] for x in moved)})
+                current = out_file
+            else:
+                split.update({"applied": False, "changed": 0,
+                              "note": "One timing fits the whole film" if len(sections) <= 1 else "No part needs moving"})
+    steps.append(split)
     await job.advance(1)
 
     final = _cues(current)
@@ -358,14 +442,15 @@ async def propose(job: jobs.Job, sub_id: int) -> str:
     res = analyse_text(proposal.read_bytes(), "srt", sub["language"], None, bool(sub["forced"]))
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     await db.execute("UPDATE subfix SET status='rejected' WHERE subtitle_id=? AND status='pending' AND kind='fix'", (sub_id,))
-    nothing = not changes and not sync.get("applied") and src == target
+    nothing = not changes and not sync.get("applied") and not split.get("applied") and src == target
     await db.execute(
         "INSERT INTO subfix (subtitle_id, item_id, created_at, status, steps, changes, path, target, message, score_before, score_after, "
         "source_size, source_mtime) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (sub_id, sub["item_id"], now, "pending", json.dumps(steps), json.dumps(changes), str(proposal), str(target),
          "Nothing to change" if nothing else None, sub["score"], res.get("score"), sub["size"], sub["mtime"]))
     msg = (f"Proposal for {sub['ref'] if sub['kind'] == 'external' else 'embedded ' + (sub['language'] or '')}: "
-           f"{len(changes)} lines changed" + (f", timing moved {sync.get('offset')} s" if sync.get("applied") else ""))
+           f"{len(changes)} lines changed" + (f", timing moved {sync.get('offset')} s" if sync.get("applied") else "")
+           + (f", timing fixed in {len(split.get('sections') or [])} parts" if split.get("applied") else ""))
     await job.log("subtitles", msg, level="success", item_id=sub["item_id"])
     events.item_changed(sub["item_id"], None)
     return msg

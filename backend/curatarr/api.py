@@ -1066,6 +1066,31 @@ async def translate_overview():
     return await subtrans.overview()
 
 
+@router.get("/items/{item_id}/subtitles/embedded-strip")
+async def item_embedded_strip(item_id: int):
+    from . import subembed
+    return {"files": await subembed.candidates(item_id), "history": await subembed.history(item_id)}
+
+
+@router.post("/items/{item_id}/subtitles/embedded-strip")
+async def item_embedded_strip_run(item_id: int):
+    from . import subembed
+    return {"job_id": await jobs.start(f"strip:{item_id}", "Remove embedded subtitles",
+                                       lambda job: subembed.strip(job, item_id), item_id=item_id)}
+
+
+@router.get("/subtitles/embedded-strip")
+async def embedded_strip_overview():
+    from . import subembed
+    return await subembed.overview()
+
+
+@router.post("/subtitles/embedded-strip")
+async def embedded_strip_all():
+    from . import subembed
+    return {"job_id": await jobs.start("strip", "Remove replaced embedded subtitles", subembed.strip_all)}
+
+
 @router.get("/subtitles/cleanup")
 async def subtitle_cleanup_overview():
     from . import subclean
@@ -1115,6 +1140,17 @@ async def subfix_action(fix_id: int, action: str):
 async def tools_status():
     from . import subfix
     return subfix.tools()
+
+
+@router.post("/tools/alass/install")
+async def tools_install_alass():
+    import httpx
+
+    from . import subfix
+    try:
+        return await subfix.install_alass()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(502, f"Could not install alass: {exc}") from exc
 
 
 @router.post("/tools/subcleaner/install")

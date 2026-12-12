@@ -4,9 +4,9 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import clsx from 'clsx'
 import { Captions, Play, Search } from 'lucide-react'
 import { api } from '../lib/api'
-import { ISSUE_ORDER, issueText, type Band, type CleanupOverview, type ReviewList, type SubListItem, type SubOverview } from '../lib/subs'
+import { ISSUE_ORDER, issueText, type Band, type CleanupOverview, type ReviewList, type StripOverview, type SubListItem, type SubOverview } from '../lib/subs'
 import { ScorePill } from '../components/SubtitleGrade'
-import { CleanupList } from '../components/SubtitleCleanup'
+import { CleanupList, EmbeddedList } from '../components/SubtitleCleanup'
 import { ReviewProposals, TranslateList } from '../components/SubtitleReview'
 
 export default function Subtitles() {
@@ -19,7 +19,8 @@ export default function Subtitles() {
   const extras = params.get('view') === 'extras'
   const proposals = params.get('view') === 'proposals'
   const translate = params.get('view') === 'translate'
-  const special = extras || proposals || translate
+  const embeddedView = params.get('view') === 'embedded'
+  const special = extras || proposals || translate || embeddedView
   const [q, setQ] = useState('')
   const [limit, setLimit] = useState(100)
   const set = (patch: Record<string, string | null>) => {
@@ -37,6 +38,7 @@ export default function Subtitles() {
   })
   const reviewQ = useQuery({ queryKey: ['subfix-review'], queryFn: () => api<ReviewList>('/subtitles/proposals') })
   const trans = useQuery({ queryKey: ['translate-overview'], queryFn: () => api<{ titles: unknown[] }>('/subtitles/translate') })
+  const strip = useQuery({ queryKey: ['strip-overview'], queryFn: () => api<StripOverview>('/subtitles/embedded-strip') })
   const clean = useQuery({ queryKey: ['subclean-overview'], queryFn: () => api<CleanupOverview>('/subtitles/cleanup') })
   const analyse = useMutation({ mutationFn: () => api('/subtitles/analyse', { method: 'POST' }) })
 
@@ -60,7 +62,7 @@ export default function Subtitles() {
         <p className="mt-2 text-sm text-amber-400">Word lists are missing in this container; spelling and language checks are skipped.</p>
       )}
 
-      <div className="mt-5 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-10">
+      <div className="mt-5 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-6">
         <Tile label="Good (90+)" value={g.green} tone="good" active={band === 'green' && !auto && !approvedOnly && !special} onClick={() => set({ band: 'green', auto: null, issue: null, approved: null })} />
         <Tile label="Fixable automatically" value={o?.auto_fixable} active={auto && !special} onClick={() => set({ auto: '1', band: ALL, issue: null, approved: null })} />
         <Tile label="To review (below 90)" value={review} tone="warn" active={band === 'yellow,orange,red' && !auto && !issue && !approvedOnly && !special} onClick={() => set({ band: null, auto: null, issue: null, approved: null })} />
@@ -75,10 +77,12 @@ export default function Subtitles() {
           onClick={() => set({ view: translate ? null : 'translate' })} />
         <Tile label="Extra files to remove" value={clean.data?.ready} hint={clean.data?.waiting ? `+${clean.data.waiting} waiting` : undefined}
           tone={clean.data?.ready ? 'warn' : 'good'} active={extras} onClick={() => set({ view: extras ? null : 'extras' })} />
+        <Tile label="Embedded to remove" value={strip.data?.ready_files} tone={strip.data?.ready_files ? 'warn' : 'good'}
+          hint="files" active={embeddedView} onClick={() => set({ view: embeddedView ? null : 'embedded' })} />
         <Tile label="Not read yet" value={(o?.files_pending ?? 0) + (o?.embedded_unread ?? 0)} hint="files / embedded" />
       </div>
 
-      {extras ? <CleanupList /> : proposals ? <ReviewProposals /> : translate ? <TranslateList /> : (<>
+      {extras ? <CleanupList /> : proposals ? <ReviewProposals /> : translate ? <TranslateList /> : embeddedView ? <EmbeddedList /> : (<>
       <div className="mt-5 flex flex-wrap items-center gap-1.5">
         {([['green', '90+'], ['yellow', '75–89'], ['orange', '50–74'], ['red', 'below 50']] as [Band, string][]).map(([b, label]) => (
           <Chip key={b} active={band === b} onClick={() => set({ band: band === b ? null : b, auto: null, approved: null })}>

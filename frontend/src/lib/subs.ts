@@ -65,7 +65,7 @@ export type BazarrResult = {
   original_format?: string; subtitle: string
 }
 
-export type FixStep = { tool: string; what: string; changed?: number; skipped?: string; error?: string; missing?: number; source?: string
+export type FixStep = { tool: string; what: string; changed?: number; skipped?: string; error?: string; missing?: number; source?: string; sections?: { from: number; to: number; delta: number; cues: number }[]
   offset?: number | null; scale?: number | null; applied?: boolean; reference?: string; trusted?: boolean; note?: string }
 export type SubFix = {
   id: number; subtitle_id: number; status: 'pending' | 'applied'; created_at: string; target_name?: string
@@ -101,3 +101,12 @@ export type ReviewProposal = {
   changed: number; timing: number | null; fix_kind?: 'fix' | 'translation'; target_language?: string | null
 }
 export type ReviewList = { proposals: ReviewProposal[]; auto_saved: number; settings: Record<string, number> }
+
+export type StripFile = {
+  media_file_id: number; file: string; size: number | null; ready: boolean; why_not: string | null
+  tracks: { subtitle_id: number; ref: string; language: string; title: string | null; forced: boolean; sdh: boolean; format: string | null; replaced_by: string }[]
+}
+export type StripOverview = {
+  titles: { id: number; title: string; year: number | null; kind: string; season: number | null; episode: number | null; show_title: string | null; files: StripFile[]; ready: number }[]
+  ready_files: number; done: number
+}

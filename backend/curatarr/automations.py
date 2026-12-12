@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS automation (
 
 
 def _job_types():
-    from . import bazarr, fixes, library, muxarr, plexmedia, scanner, subauto, subclean, subtitles
+    from . import bazarr, fixes, library, muxarr, plexmedia, scanner, subauto, subclean, subembed, subtitles
     return {
         "sync": {"label": "Library sync", "touches_disks": False,
                  "description": "Read Plex, Radarr and Sonarr through their APIs. Only new or changed files are read.",
@@ -68,6 +68,10 @@ def _job_types():
                               "description": "Run Clean & sync on the subtitle that stays for each language (not approved ones). "
                                              "Saved only when the result is clearly safe; everything else is left as a proposal to review.",
                               "run": lambda job: subauto.run(job)},
+        "subtitles_embedded_strip": {"label": "Remove replaced embedded subtitles", "touches_disks": True,
+                                     "description": "Rewrite MKV files without the embedded subtitle tracks whose language has an approved "
+                                                    "external subtitle (mkvmerge, no re-encoding). Writes a full copy of each file; hard-linked files are skipped.",
+                                     "run": lambda job: subembed.strip_all(job)},
         "subtitles_cleanup": {"label": "Remove extra subtitles", "touches_disks": False,
                               "description": "Remove the external subtitle files that are ready to go (duplicates, SDH copies, forced and other "
                                              "versions next to an approved one, languages you don't keep). Copies are kept in the trash.",
@@ -92,6 +96,7 @@ DEFAULTS = [
     ("Analyse subtitles", "subtitles", {"type": "daily", "time": "03:30"}, 1),
     ("Read embedded subtitles", "subtitles_embedded", {"type": "daily", "time": "01:30"}, 0),
     ("Clean & sync subtitles", "subtitles_autofix", {"type": "daily", "time": "02:30"}, 0),
+    ("Remove replaced embedded subtitles", "subtitles_embedded_strip", {"type": "daily", "time": "03:00"}, 0),
     ("Remove extra subtitles", "subtitles_cleanup", {"type": "daily", "time": "04:30"}, 0),
     ("Check Bazarr locks", "bazarr_locks", {"type": "interval", "hours": 1}, 1),
     ("Muxarr: pick up processed files", "muxarr_pickup", {"type": "interval", "hours": 1}, 1),

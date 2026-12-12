@@ -230,7 +230,7 @@ function SubtitleTools() {
   const qc = useQueryClient()
   const tools = useQuery({ queryKey: ['tools'], queryFn: () => api<Record<string, { installed: boolean; what: string; note?: string }>>('/tools') })
   const install = useMutation({
-    mutationFn: () => api('/tools/subcleaner/install', { method: 'POST' }),
+    mutationFn: (name: string) => api(`/tools/${name}/install`, { method: 'POST' }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['tools'] }),
   })
   return (
@@ -241,10 +241,10 @@ function SubtitleTools() {
             <span className="w-24 font-medium text-zinc-200">{name}</span>
             <span className="flex-1 text-zinc-400">{t.what}{t.note && !t.installed ? <span className="block text-xs text-zinc-500">{t.note}</span> : null}</span>
             {t.installed ? <span className="text-xs text-emerald-400">Ready</span>
-              : name === 'subcleaner' ? (
-                <button onClick={() => install.mutate()} disabled={install.isPending}
+              : name === 'subcleaner' || name === 'alass' ? (
+                <button onClick={() => install.mutate(name)} disabled={install.isPending}
                   className="rounded-md border border-zinc-700 px-2.5 py-1 text-xs text-zinc-200 hover:border-zinc-500">
-                  {install.isPending ? 'Downloading…' : 'Download'}
+                  {install.isPending && install.variables === name ? 'Downloading…' : 'Download'}
                 </button>
               ) : <span className="text-xs text-red-300">Missing</span>}
           </div>

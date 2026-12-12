@@ -106,8 +106,14 @@ Curatarr's settings.
   once that one is approved, and languages you don't keep. Removed through Bazarr's API (it logs it and tells Plex),
   with a copy in /config/trash for a set number of days; a file put back is never removed again. Per title, for all
   titles, or as an automation (off by default).
-- [ ] **Clean-up of embedded tracks**: removing them means rewriting the video file; Muxarr only works from its own
-  profile, so this needs its own step
+- [x] **Clean-up of embedded tracks**: once a language has an approved external subtitle, its embedded tracks are
+  removed by rewriting the MKV with mkvmerge (no re-encoding). Hard-linked files, other containers and too little free
+  space are skipped; each track's language is checked against the file, and the new file is read back (video, audio,
+  remaining subtitles, duration, chapters, size) before it replaces the original. Per title, for all, or as an
+  automation (off by default)
+- [x] **alass** in Clean & sync (downloaded on request, GPL): when part of the film is off by a different amount than
+  the rest, each part is moved on its own against an embedded subtitle of the same file; never saved automatically,
+  and each part links to that moment in the lab
 - [x] **Translation** with Lingarr: where a language is missing or scores below 75 and the English is approved.
   Started by hand per title after seeing how many lines and characters go to the paid service; sent the way Bazarr
   does (`/api/translate/content`), timings kept, and the result is a proposal to check in the lab before saving

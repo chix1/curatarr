@@ -12,8 +12,7 @@ file of a language gets a reason and a "ready" flag:
 Removal goes through Bazarr's own API when the title is in Bazarr: Bazarr deletes the file, records
 it in its history and tells Plex, and it won't treat the file as missing. Before that, Curatarr
 copies the file into /config/trash so it can be put back. Without Bazarr, Curatarr moves the file
-itself. Embedded tracks are only listed: removing them means rewriting the video file, which is a
-later step.
+itself. Embedded tracks are handled by subembed (rewriting the MKV file).
 """
 import shutil
 from datetime import datetime, timedelta, timezone
@@ -92,7 +91,7 @@ async def candidates(item_id: int) -> dict:
                  "keeps": winner and role != "unwanted" and (winner["ref"] if winner["kind"] == "external" else f"embedded track {int(winner['ref']) + 1}")}
         if r["kind"] != "external":
             entry["ready"] = False
-            entry["why_not"] = "Inside the video file; removing it means rewriting the file (a later step)"
+            entry["why_not"] = "Inside the video file: removed under Embedded tracks once the external one is approved"
             embedded.append(entry)
             continue
         if (r["media_file_id"], r["ref"]) in kept:
