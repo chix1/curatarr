@@ -65,13 +65,17 @@ export type BazarrResult = {
   original_format?: string; subtitle: string
 }
 
-export type FixStep = { tool: string; what: string; changed?: number; skipped?: string; error?: string
+export type FixStep = { tool: string; what: string; changed?: number; skipped?: string; error?: string; missing?: number; source?: string
   offset?: number | null; scale?: number | null; applied?: boolean; reference?: string; trusted?: boolean; note?: string }
 export type SubFix = {
   id: number; subtitle_id: number; status: 'pending' | 'applied'; created_at: string; target_name?: string
   message?: string | null; score_before?: number | null; score_after?: number | null; backup?: string | null
   steps: FixStep[]; changes: { t: number; old: string | null; new: string | null }[]
-  auto?: number; review?: string | null
+  auto?: number; review?: string | null; kind?: 'fix' | 'translation'; language?: string | null
+}
+export type TranslateCandidate = {
+  target: string; target_name: string; source_id: number; source: string; source_name: string; source_ref: string
+  lines: number; chars: number; why: string; replaces: string | null; pending: number | null
 }
 export const ROLE_LABEL: Record<string, string> = {
   duplicate: 'Same text as the chosen one', sdh_copy: 'SDH version of the chosen one', forced: 'Forced (not needed)',
@@ -94,6 +98,6 @@ export type ReviewProposal = {
   id: number; subtitle_id: number; item_id: number; created_at: string; review: string | null; auto: number
   score_before: number | null; score_after: number | null; ref: string; language: string | null
   title: string; year: number | null; kind: string; season: number | null; episode: number | null; show_title: string | null
-  changed: number; timing: number | null
+  changed: number; timing: number | null; fix_kind?: 'fix' | 'translation'; target_language?: string | null
 }
 export type ReviewList = { proposals: ReviewProposal[]; auto_saved: number; settings: Record<string, number> }

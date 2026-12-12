@@ -2,9 +2,9 @@ import { Fragment, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import clsx from 'clsx'
-import { Check, Download, HardDrive, Lock, Play, RefreshCcw, Search, Sparkles, Undo2, Unlock, X } from 'lucide-react'
+import { Check, Download, HardDrive, Languages, Lock, Play, RefreshCcw, Search, Sparkles, Undo2, Unlock, X } from 'lucide-react'
 import { api } from '../lib/api'
-import { ISSUE_ORDER, ROLE_LABEL, fmtTime, issueText, type BazarrResult, type BazarrStatus, type SubFix, type SubOverview, type SubTrack } from '../lib/subs'
+import { ISSUE_ORDER, ROLE_LABEL, fmtTime, issueText, type BazarrResult, type BazarrStatus, type SubFix, type SubOverview, type SubTrack, type TranslateCandidate } from '../lib/subs'
 import { Badge } from './Badges'
 import { ScorePill } from './SubtitleGrade'
 import { CleanupPanel } from './SubtitleCleanup'
@@ -36,7 +36,7 @@ export default function SubtitleTracks({ itemId, kind, languages, subLangs }:
     mutationFn: ({ id, action }: { id: number; action: 'apply' | 'reject' | 'undo' }) => api(`/subfix/${id}/${action}`, { method: 'POST' }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['subfix', itemId] }); qc.invalidateQueries({ queryKey: ['item-subs', itemId] }) },
   })
-  const fixFor = (id: number) => (fixes.data ?? []).find((f) => f.subtitle_id === id)
+  const fixFor = (id: number) => (fixes.data ?? []).find((f) => f.subtitle_id === id && f.kind !== 'translation')
   const [shown, setShown] = useState<Set<string>>(new Set())
   const [open, setOpen] = useState<Set<number>>(new Set())
   const [cmp, setCmp] = useState<number | null>(null)
@@ -202,9 +202,68 @@ export default function SubtitleTracks({ itemId, kind, languages, subLangs }:
       </section>
       {approve.data?.lock?.error && <p className="text-sm text-amber-300">Approved, but Bazarr could not be locked: {approve.data.lock.error}</p>}
 
+      {!isShow && (
+        <TranslatePanel itemId={itemId} fixes={(fixes.data ?? []).filter((f) => f.kind === 'translation')}
+          mediaFileOf={(subId) => (tracks.data ?? []).find((x) => x.id === subId)?.media_file_id}
+          busy={fixAction.isPending} onAction={(id, action) => fixAction.mutate({ id, action })} />
+      )}
       {!isShow && <CleanupPanel itemId={itemId} />}
       <BazarrPanel itemId={itemId} seriesOnly={isShow} />
     </div>
+  )
+}
+
+/** Translate an approved English subtitle into a missing or poor language with Lingarr. Each one is
+ *  started by hand, after seeing how much text goes to the paid service; the result is a proposal. */
+function TranslatePanel({ itemId, fixes, mediaFileOf, busy, onAction }: {
+  itemId: number; fixes: SubFix[]; mediaFileOf: (subId: number) => number | undefined
+  busy: boolean; onAction: (id: number, action: 'apply' | 'reject' | 'undo') => void
+}) {
+  const qc = useQueryClient()
+  const q = useQuery({ queryKey: ['translate', itemId], queryFn: () => api<{ candidates: TranslateCandidate[]; configured: boolean }>(`/items/${itemId}/subtitles/translate`) })
+  const [asking, setAsking] = useState<string | null>(null)
+  const start = useMutation({
+    mutationFn: (c: TranslateCandidate) => api<{ job_id: number }>(`/items/${itemId}/subtitles/translate`, { method: 'POST', json: { source_id: c.source_id, target: c.target } }),
+    onSuccess: () => { setAsking(null); qc.invalidateQueries({ queryKey: ['jobs'] }) },
+  })
+  const jobsQ = useQuery({ queryKey: ['jobs'], queryFn: () => api<{ id: number; kind: string; status: string }[]>('/jobs') })
+  const running = (target: string) => (jobsQ.data ?? []).some((j) => j.kind === `translate:${itemId}:${target}` && ['queued', 'running'].includes(j.status))
+  const cands = q.data?.candidates ?? []
+  if (!cands.length && !fixes.length) return null
+  return (
+    <section className="space-y-3">
+      {cands.filter((c) => !fixes.some((f) => f.language === c.target && f.status === 'pending')).map((c) => (
+        <div key={c.target} className="flex flex-wrap items-center gap-3 rounded-xl border border-indigo-500/30 bg-indigo-500/5 px-4 py-3 text-sm">
+          <Languages size={16} className="text-indigo-300" />
+          <span className="text-zinc-200">{c.target_name} {c.why === 'missing' ? 'is missing' : `${c.why}`}</span>
+          <span className="text-xs text-zinc-500">The approved {c.source_name} ({c.source_ref}) can be translated with Lingarr · {c.lines} lines, {c.chars.toLocaleString('sv-SE')} characters</span>
+          <div className="ml-auto flex items-center gap-2 text-xs">
+            {!q.data?.configured ? <span className="text-zinc-500">Add Lingarr under Settings → Connections</span>
+              : running(c.target) ? <span className="animate-pulse text-indigo-200">Translating…</span>
+              : asking === c.target ? (
+                <>
+                  <span className="text-zinc-300">Send {c.lines} lines to the service Lingarr uses?</span>
+                  <button onClick={() => setAsking(null)} className="rounded border border-zinc-700 px-2 py-1 text-zinc-300 hover:border-zinc-500">Cancel</button>
+                  <button onClick={() => start.mutate(c)} disabled={start.isPending} className="rounded bg-indigo-400 px-2.5 py-1 font-medium text-zinc-950 hover:bg-indigo-300">Translate</button>
+                </>
+              ) : (
+                <button onClick={() => setAsking(c.target)} className="flex items-center gap-1 rounded border border-indigo-400/50 px-2 py-1 text-indigo-200 hover:border-indigo-300">
+                  <Languages size={12} />Translate to {c.target_name}
+                </button>
+              )}
+          </div>
+          {start.error && <p className="w-full text-xs text-red-300">{String((start.error as Error).message)}</p>}
+        </div>
+      ))}
+      {fixes.map((fx) => {
+        const file = mediaFileOf(fx.subtitle_id)
+        return (
+          <Proposal key={fx.id} fx={fx} labUrl={`/lab?item=${itemId}&sub=${encodeURIComponent(`${file}:prop:${fx.id}`)}`}
+            busy={busy} onAction={(action) => onAction(fx.id, action)}
+            onRedo={() => { const c = cands.find((x) => x.target === fx.language); if (c) setAsking(c.target) }} />
+        )
+      })}
+    </section>
   )
 }
 
@@ -292,7 +351,7 @@ function Proposal({ fx, labUrl, busy, onAction, onRedo }:
     <div className={clsx('rounded-lg border p-3', pending ? 'border-amber-500/30 bg-amber-500/5' : 'border-emerald-500/30 bg-emerald-500/5')}>
       <div className="flex flex-wrap items-center gap-3 text-sm">
         <span className={pending ? 'font-medium text-amber-200' : 'font-medium text-emerald-300'}>
-          {pending ? 'Proposal' : `Saved as ${fx.target_name}`}
+          {pending ? (fx.kind === 'translation' ? `Translation to ${(fx.language ?? '').toUpperCase()}` : 'Proposal') : `Saved as ${fx.target_name}`}
         </span>
         {fx.score_before != null && fx.score_after != null && <span className="text-xs text-zinc-400">score {fx.score_before} → {fx.score_after}</span>}
         {fx.message && <span className="text-xs text-zinc-400">{fx.message}</span>}
@@ -318,7 +377,8 @@ function Proposal({ fx, labUrl, busy, onAction, onRedo }:
         {fx.steps.map((st, i) => (
           <span key={i} className="text-zinc-400">
             <span className="font-medium text-zinc-200">{st.tool}</span>{' '}
-            {st.skipped ? <span className="text-zinc-500">skipped: {st.skipped}</span>
+            {st.tool === 'lingarr' ? <span>{st.what} ({st.source}), {st.changed} lines{st.missing ? <span className="text-amber-300">, {st.missing} came back empty</span> : null}</span>
+              : st.skipped ? <span className="text-zinc-500">skipped: {st.skipped}</span>
               : st.error ? <span className="text-red-300">failed</span>
               : st.tool === 'ffsubsync' ? (st.applied ? <span className="text-amber-200">moved {st.offset} s{st.scale && st.scale !== 1 ? `, framerate ×${st.scale}` : ''} to match the {st.reference}</span>
                 : <span>{st.note ?? `in sync with the ${st.reference}`}{st.offset ? ` (${st.offset} s)` : ''}</span>)
@@ -332,14 +392,19 @@ function Proposal({ fx, labUrl, busy, onAction, onRedo }:
             <div key={i} className="grid grid-cols-[4rem_minmax(0,1fr)] gap-3">
               <span className="font-mono text-zinc-500">{fmtTime(c.t)}</span>
               <span className="text-zinc-300">
-                {c.old != null && c.new != null ? <CharDiff a={c.old} b={c.new} />
+                {fx.kind === 'translation' ? (
+                  <span className="grid grid-cols-2 gap-4">
+                    <span className="whitespace-pre-wrap text-zinc-500">{c.old}</span>
+                    <span className="whitespace-pre-wrap text-zinc-200">{c.new}</span>
+                  </span>
+                ) : c.old != null && c.new != null ? <CharDiff a={c.old} b={c.new} />
                   : c.old != null ? <><span className="rounded bg-red-500/20 text-red-200">{c.old}</span><span className="ml-2 text-zinc-500">removed</span></>
                   : <><span className="rounded bg-emerald-500/20 text-emerald-200">{c.new}</span><span className="ml-2 text-zinc-500">added</span></>}
               </span>
             </div>
           ))}
           {fx.changes.length > 12 && (
-            <button onClick={() => setAll(!all)} className="text-zinc-500 hover:text-zinc-200">{all ? 'Show fewer' : `Show all ${fx.changes.length} changes`}</button>
+            <button onClick={() => setAll(!all)} className="text-zinc-500 hover:text-zinc-200">{all ? 'Show fewer' : `Show all ${fx.changes.length} ${fx.kind === 'translation' ? 'lines' : 'changes'}`}</button>
           )}
         </div>
       )}

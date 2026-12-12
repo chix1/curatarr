@@ -56,6 +56,8 @@ _COLUMNS = {
     "result_size": "INTEGER",    # the file Curatarr wrote when the proposal was saved
     "auto": "INTEGER NOT NULL DEFAULT 0",   # made by the automation
     "review": "TEXT",            # why the automation didn't save it
+    "kind": "TEXT NOT NULL DEFAULT 'fix'",  # fix (Clean & sync) | translation
+    "language": "TEXT",          # for a translation: the language it was translated into
 }
 
 
@@ -355,7 +357,7 @@ async def propose(job: jobs.Job, sub_id: int) -> str:
     shutil.copy(current, proposal)
     res = analyse_text(proposal.read_bytes(), "srt", sub["language"], None, bool(sub["forced"]))
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    await db.execute("UPDATE subfix SET status='rejected' WHERE subtitle_id=? AND status='pending'", (sub_id,))
+    await db.execute("UPDATE subfix SET status='rejected' WHERE subtitle_id=? AND status='pending' AND kind='fix'", (sub_id,))
     nothing = not changes and not sync.get("applied") and src == target
     await db.execute(
         "INSERT INTO subfix (subtitle_id, item_id, created_at, status, steps, changes, path, target, message, score_before, score_after, "
@@ -466,11 +468,12 @@ async def proposals_for_item(item_id: int) -> list[dict]:
     rows = await db.fetchall("SELECT * FROM subfix WHERE item_id=? AND status IN ('pending','applied') ORDER BY id DESC", (item_id,))
     out, seen = [], set()
     for r in rows:
-        if r["subtitle_id"] in seen:
+        key = (r["subtitle_id"], "fix") if r["kind"] != "translation" else ("translation", r["language"])
+        if key in seen:
             continue
-        seen.add(r["subtitle_id"])
+        seen.add(key)
         out.append({**{k: r[k] for k in ("id", "subtitle_id", "status", "created_at", "target", "message", "score_before",
-                                         "score_after", "backup", "auto", "review")},
+                                         "score_after", "backup", "auto", "review", "kind", "language")},
                     "target_name": Path(r["target"]).name if r["target"] else None,
                     "steps": json.loads(r["steps"] or "[]"), "changes": json.loads(r["changes"] or "[]")})
     return out

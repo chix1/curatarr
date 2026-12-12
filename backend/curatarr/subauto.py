@@ -100,11 +100,11 @@ async def candidates(limit: int) -> list[dict]:
             s = await db.fetchone("SELECT * FROM subtitle WHERE id=?", (sub_id,))
             if not s or s["kind"] != "external" or s["status"] != "ok" or s.get("approved_at"):
                 continue
-            done = await db.fetchone("SELECT 1 FROM subfix WHERE subtitle_id=? AND source_size IS ? AND source_mtime IS ?",
+            done = await db.fetchone("SELECT 1 FROM subfix WHERE subtitle_id=? AND kind='fix' AND source_size IS ? AND source_mtime IS ?",
                                      (sub_id, s["size"], s["mtime"]))
             # A saved fix changes the file, so the new version would come round again: skip a file
             # Curatarr itself wrote (an applied fix with that file's size).
-            mine = await db.fetchone("SELECT 1 FROM subfix WHERE subtitle_id=? AND status='applied' AND result_size IS ?",
+            mine = await db.fetchone("SELECT 1 FROM subfix WHERE subtitle_id=? AND kind='fix' AND status='applied' AND result_size IS ?",
                                      (sub_id, s["size"]))
             if done or mine:
                 continue
@@ -132,7 +132,7 @@ async def run(job: jobs.Job) -> str:
             await job.log("subtitles", f"Clean & sync failed for {name}: {e}", level="error", item_id=s["item_id"])
             await job.advance(message=name)
             continue
-        row = await db.fetchone("SELECT * FROM subfix WHERE subtitle_id=? ORDER BY id DESC LIMIT 1", (s["id"],))
+        row = await db.fetchone("SELECT * FROM subfix WHERE subtitle_id=? AND kind='fix' ORDER BY id DESC LIMIT 1", (s["id"],))
         fix = {**row, "steps": json.loads(row["steps"] or "[]"), "changes": json.loads(row["changes"] or "[]")}
         ok, reason = judge(fix, before, cfg)
         await db.execute("UPDATE subfix SET auto=1, review=? WHERE id=?", (None if ok else reason, row["id"]))
@@ -160,6 +160,7 @@ async def to_review() -> dict:
     """Open proposals, newest first, for the Subtitles page."""
     rows = await db.fetchall(
         "SELECT f.id, f.subtitle_id, f.item_id, f.created_at, f.review, f.auto, f.score_before, f.score_after, f.changes, f.steps, "
+        "f.kind AS fix_kind, f.language AS target_language, "
         "s.ref, s.language, i.title, i.year, i.kind, i.season, i.episode, p.title AS show_title "
         "FROM subfix f JOIN subtitle s ON s.id=f.subtitle_id JOIN item i ON i.id=f.item_id LEFT JOIN item p ON p.id=i.parent_id "
         "WHERE f.status='pending' AND (f.message IS NULL OR f.message != 'Nothing to change') ORDER BY f.id DESC LIMIT 500")
@@ -169,5 +170,5 @@ async def to_review() -> dict:
         sync = next((s for s in steps if s.get("tool") == "ffsubsync"), {})
         out.append({**r, "changed": len(json.loads(r.pop("changes") or "[]")),
                     "timing": sync.get("offset") if sync.get("applied") else None})
-    saved = await db.fetchone("SELECT count(*) AS n FROM subfix WHERE status='applied' AND auto=1")
+    saved = await db.fetchone("SELECT count(*) AS n FROM subfix WHERE status='applied' AND auto=1 AND kind='fix'")
     return {"proposals": out, "auto_saved": saved["n"], "settings": await _settings()}

@@ -2,9 +2,9 @@ import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Sparkles } from 'lucide-react'
 import { api } from '../lib/api'
-import type { ReviewList, ReviewProposal } from '../lib/subs'
+import type { ReviewList, ReviewProposal, TranslateCandidate } from '../lib/subs'
 
-function titleName(p: ReviewProposal) {
+function titleName(p: Pick<ReviewProposal, 'kind' | 'show_title' | 'season' | 'episode' | 'title' | 'year'>) {
   return p.kind === 'episode'
     ? `${p.show_title ?? ''} · S${String(p.season).padStart(2, '0')}E${String(p.episode).padStart(2, '0')} ${p.title}`
     : `${p.title}${p.year ? ` (${p.year})` : ''}`
@@ -41,7 +41,7 @@ export function ReviewProposals() {
             <div className="min-w-0 text-xs">
               <div className="truncate font-mono text-zinc-300">{p.ref}</div>
               <div className="truncate text-zinc-500">
-                {p.review ?? 'Made by hand'}
+                {p.fix_kind === 'translation' ? `Translation to ${(p.target_language ?? '').toUpperCase()}` : p.review ?? 'Made by hand'}
                 {' · '}{p.changed} line{p.changed === 1 ? '' : 's'}{p.timing != null ? `, timing ${p.timing} s` : ''}
                 {p.score_before != null && p.score_after != null ? ` · score ${p.score_before} → ${p.score_after}` : ''}
               </div>
@@ -50,6 +50,42 @@ export function ReviewProposals() {
           </Link>
         ))}
         {d.proposals.length === 0 && <p className="py-8 text-center text-sm text-zinc-500">Nothing to review.</p>}
+      </div>
+    </div>
+  )
+}
+
+type TranslateTitle = { id: number; title: string; year: number | null; kind: string; season: number | null; episode: number | null
+  show_title: string | null; candidates: TranslateCandidate[] }
+
+/** Titles where an approved English subtitle could fill a missing or poor language. Translating is
+ *  started on the title's page, one at a time. */
+export function TranslateList() {
+  const q = useQuery({ queryKey: ['translate-overview'], queryFn: () => api<{ titles: TranslateTitle[]; configured: boolean }>('/subtitles/translate') })
+  const d = q.data
+  if (!d) return null
+  return (
+    <div className="mt-4">
+      <p className="text-xs text-zinc-500">
+        {d.configured ? 'Open a title to translate it; each translation is started by hand and saved only after you check it.'
+          : 'Add Lingarr under Settings → Connections to translate.'}
+      </p>
+      <div className="mt-3 divide-y divide-zinc-800/80 border-y border-zinc-800/80">
+        {d.titles.map((t) => (
+          <Link key={t.id} to={`/item/${t.id}?tab=subtitles`} className="grid grid-cols-[minmax(0,16rem)_minmax(0,1fr)] gap-4 px-1 py-2.5 hover:bg-zinc-900/60">
+            <div className="truncate text-sm text-zinc-100">{titleName(t)}</div>
+            <div className="min-w-0 space-y-0.5 text-xs text-zinc-400">
+              {t.candidates.map((c) => (
+                <div key={c.target} className="truncate">
+                  <span className="mr-2 font-semibold uppercase text-zinc-500">{c.target}</span>
+                  {c.why === 'missing' ? 'missing' : c.why} · from {c.source_name} ({c.source_ref}) · {c.lines} lines
+                  {c.pending && <span className="ml-2 text-indigo-300">translation waiting for you</span>}
+                </div>
+              ))}
+            </div>
+          </Link>
+        ))}
+        {d.titles.length === 0 && <p className="py-8 text-center text-sm text-zinc-500">Nothing to translate.</p>}
       </div>
     </div>
   )

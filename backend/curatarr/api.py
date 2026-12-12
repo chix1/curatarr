@@ -1043,6 +1043,29 @@ async def subtitle_autofix():
     return {"job_id": await jobs.start("subauto", "Clean & sync subtitles", subauto.run)}
 
 
+@router.get("/items/{item_id}/subtitles/translate")
+async def item_translate_candidates(item_id: int):
+    from . import subtrans
+    return {"candidates": await subtrans.candidates(item_id), "configured": bool(await library.connections("lingarr"))}
+
+
+@router.post("/items/{item_id}/subtitles/translate")
+async def item_translate(item_id: int, body: dict = Body()):
+    from . import subtrans
+    if not await library.connections("lingarr"):
+        raise HTTPException(409, "No Lingarr configured. Add it under Settings → Connections.")
+    source_id, target = int(body["source_id"]), str(body["target"])
+    return {"job_id": await jobs.start(f"translate:{item_id}:{target}", "Translate subtitle (Lingarr)",
+                                       lambda job: subtrans.translate(job, item_id, source_id, target),
+                                       item_id=item_id, exclusive=False)}
+
+
+@router.get("/subtitles/translate")
+async def translate_overview():
+    from . import subtrans
+    return await subtrans.overview()
+
+
 @router.get("/subtitles/cleanup")
 async def subtitle_cleanup_overview():
     from . import subclean

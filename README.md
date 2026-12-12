@@ -108,7 +108,9 @@ Curatarr's settings.
   titles, or as an automation (off by default).
 - [ ] **Clean-up of embedded tracks**: removing them means rewriting the video file; Muxarr only works from its own
   profile, so this needs its own step
-- [ ] **Translation** of approved English to Swedish where none exists (Lingarr, approved by hand)
+- [x] **Translation** with Lingarr: where a language is missing or scores below 75 and the English is approved.
+  Started by hand per title after seeing how many lines and characters go to the paid service; sent the way Bazarr
+  does (`/api/translate/content`), timings kept, and the result is a proposal to check in the lab before saving
 - [ ] **Deep HDR read** for HDR files only: HDR10+ dynamic metadata, MaxCLL/MaxFALL, mastering display,
   Dolby Vision FEL/MEL and CM version
 - [ ] **3. Subtitles via Bazarr**: search and pick manually, download missing, sync, Bazarr mods for

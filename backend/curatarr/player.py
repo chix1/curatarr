@@ -266,9 +266,10 @@ async def subtitle_sources(item_id: int) -> list[dict]:
             label = f"Embedded {(r['language'] or '??').upper()}{' forced' if r['forced'] else ''}{' SDH' if r['sdh'] else ''} (track {int(r['ref']) + 1})"
             out.append({"id": f"{r['media_file_id']}:emb:{r['ref']}", "file": label, "language": r["language"],
                         "forced": bool(r["forced"]), "sdh": bool(r["sdh"]), "score": r["score"], "kind": "embedded"})
-    for f in await db.fetchall("SELECT f.id, s.media_file_id, s.language FROM subfix f JOIN subtitle s ON s.id=f.subtitle_id "
-                               "WHERE f.item_id=? AND f.status='pending' ORDER BY f.id DESC", (item_id,)):
-        out.insert(0, {"id": f"{f['media_file_id']}:prop:{f['id']}", "file": f"Proposal {(f['language'] or '').upper()} (not saved yet)",
+    for f in await db.fetchall("SELECT f.id, f.kind, s.media_file_id, COALESCE(f.language, s.language) AS language FROM subfix f "
+                               "JOIN subtitle s ON s.id=f.subtitle_id WHERE f.item_id=? AND f.status='pending' ORDER BY f.id DESC", (item_id,)):
+        what = "Translation" if f["kind"] == "translation" else "Proposal"
+        out.insert(0, {"id": f"{f['media_file_id']}:prop:{f['id']}", "file": f"{what} {(f['language'] or '').upper()} (not saved yet)",
                        "language": f["language"], "forced": False, "sdh": False, "score": None, "kind": "proposal"})
     return out
 

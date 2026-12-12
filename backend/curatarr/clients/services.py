@@ -205,6 +205,18 @@ class MuxarrClient(ServiceClient):
         return await self.get("/api/conversions", params=params or None)
 
 
+class LingarrClient(ServiceClient):
+    kind = "lingarr"
+
+    async def test(self):
+        data = await self.get("/api/version")
+        return f"Lingarr {(data or {}).get('currentVersion', '')}".strip()
+
+    async def translate_content(self, payload: dict, **log):
+        """Lines in, translated lines out (the call Bazarr uses). Lingarr gives up after 30 minutes."""
+        return await self.request("POST", "/api/translate/content", json=payload, timeout=1920, log=True, **log)
+
+
 CLIENTS = {
     "plex": PlexClient,
     "radarr": RadarrClient,
@@ -212,6 +224,7 @@ CLIENTS = {
     "bazarr": BazarrClient,
     "posterizarr": PosterizarrClient,
     "muxarr": MuxarrClient,
+    "lingarr": LingarrClient,
 }
 
 KINDS = list(CLIENTS)

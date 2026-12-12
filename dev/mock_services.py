@@ -499,6 +499,28 @@ def mux_queue(filter: str = "any"):
     return {"queued": 3, "skipped": 1}
 
 
+# ---- Lingarr: version and the content translation Bazarr uses. "Translates" by marking each line.
+lingarr = FastAPI()
+LG = {"calls": []}
+
+
+@lingarr.get("/api/version")
+def lg_version():
+    return {"newVersion": False, "isDevelopment": False, "currentVersion": "1.0.0-mock", "latestVersion": "1.0.0-mock"}
+
+
+@lingarr.post("/api/translate/content")
+async def lg_content(request: Request):
+    body = await request.json()
+    LG["calls"].append({k: body.get(k) for k in ("arrMediaId", "mediaType", "sourceLanguage", "targetLanguage")})
+    words = {"I": "Jag", "you": "du", "told": "sa ju", "so": "det", "not": "inte", "going": "går", "anywhere": "någonstans"}
+    out = []
+    for ln in body.get("lines", []):
+        t = " ".join(words.get(w.strip(".,!?"), w) for w in ln["line"].split(" "))
+        out.append({"position": ln["position"], "line": t})
+    return out
+
+
 # ---- Bazarr: just enough to test status, locks (language profile), searches and downloads.
 bazarr = FastAPI()
 BZ = {"profiles": [{"profileId": 1, "name": "Swedish + English", "items": [{"language": "sv", "forced": "False", "hi": "False"},
@@ -679,4 +701,5 @@ if __name__ == "__main__":
     threading.Thread(target=lambda: uvicorn.run(muxarr, port=8183, log_level="warning"), daemon=True).start()
     threading.Thread(target=lambda: uvicorn.run(arr, port=7878, log_level="warning"), daemon=True).start()
     threading.Thread(target=lambda: uvicorn.run(bazarr, port=6767, log_level="warning"), daemon=True).start()
+    threading.Thread(target=lambda: uvicorn.run(lingarr, port=9876, log_level="warning"), daemon=True).start()
     uvicorn.run(plex, port=32400, log_level="warning")

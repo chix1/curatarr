@@ -11,6 +11,7 @@ const KINDS: { kind: string; label: string; port: number; key: string; color: st
   { kind: 'bazarr', label: 'Bazarr', port: 6767, key: 'API key', color: 'bg-violet-400' },
   { kind: 'posterizarr', label: 'Posterizarr', port: 8000, key: 'API key (if set)', color: 'bg-pink-400' },
   { kind: 'muxarr', label: 'Muxarr', port: 8183, key: 'API key', color: 'bg-teal-400' },
+  { kind: 'lingarr', label: 'Lingarr', port: 9876, key: 'API key', color: 'bg-indigo-400' },
 ]
 
 const input = 'w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm outline-none focus:border-amber-500/70'
