@@ -39,8 +39,13 @@ rules:
 
   curatarr-space-before-punctuation:
     <<: *tidy
-    # "Hej ." → "Hej."  "Vad ?" → "Vad?"  (not before "..." in the middle of a line, a style choice)
-    patterns: '(?P<x>[\w"”’)\]])[ \t]+(?P<y>[,;:!?]+|\.(?!\.))(?=[\s"”’)\]]|$)'
+    # "Hej ." → "Hej."  "Vad ?" → "Vad?"  Left alone on purpose:
+    # - between two numbers: "10 : 30", "3 : 1", "1 . 85" (time, score, verse, height)
+    # - smileys: ":)" ";)" ":(" are never glued to the word before
+    # - spaced dots ". . ." and "..." in the middle of a line (a style choice)
+    patterns:
+      - '(?P<x>[\w"”’)\]])(?!(?<=\d)[ \t]+[!?]*[,;:.][ \t]*\d)[ \t]+(?P<y>[!?]+)(?=[\s"”’)\]]|$)'
+      - '(?P<x>[\w"”’)\]])(?!(?<=\d)[ \t]+[,;:.][ \t]*\d)[ \t]+(?P<y>[,;:]+|\.(?![ \t]*\.))(?=[\s"”’]|$)'
     replacement: '\g<x>\g<y>'
 
   curatarr-space-before-final-ellipsis:
@@ -58,7 +63,8 @@ rules:
     <<: *tidy
     # "vet.Du" → "vet. Du"; needs two lower-case letters before and a capital word after,
     # so abbreviations (t.ex., U.S.A.) and numbers are left alone
-    patterns: '(?P<x>[[:lower:]]{2})(?P<y>[.!?])(?P<z>[[:upper:]][[:lower:]])'
+    # and web addresses (www.Google.com) are left alone too
+    patterns: '(?P<x>[[:lower:]]{2})(?P<y>[.!?])(?P<z>[[:upper:]][[:lower:]])(?![[:upper:][:lower:]]*\.[[:upper:][:lower:]])'
     replacement: '\g<x>\g<y> \g<z>'
 
   curatarr-spaces-inside-quotes:
