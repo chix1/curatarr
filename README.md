@@ -98,6 +98,10 @@ Curatarr's settings.
   changes are listed, the proposal can be played in the lab, and saving keeps the original in /config/backup (undo).
   Bazarr and Plex are told about the new file. Tidy-up rules (cleanit's own and Curatarr's) can be compared side by
   side before either is used.
+- [x] **Clean & sync on its own** (automation, off by default): the subtitle that stays for each language, when it
+  is external and not approved, once per version of the file. Saved only within set limits (share of lines changed
+  and removed, timing moved only against an embedded subtitle, usual framerates); everything else is left as a
+  proposal with the reason, listed on the Subtitles page
 - [x] **Clean-up of external files**: duplicates and SDH copies of the subtitle that stays, forced and other versions
   once that one is approved, and languages you don't keep. Removed through Bazarr's API (it logs it and tells Plex),
   with a copy in /config/trash for a set number of days; a file put back is never removed again. Per title, for all

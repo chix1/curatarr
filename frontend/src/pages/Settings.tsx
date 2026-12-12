@@ -250,7 +250,50 @@ function SubtitleTools() {
         ))}
       </div>
       {install.isError && <p className="mt-2 text-sm text-red-300">{(install.error as Error).message}</p>}
+      <AutofixLimits />
     </Section>
+  )
+}
+
+type Autofix = { max_changed_pct: number; max_removed_pct: number; max_offset_s: number; batch: number }
+
+/** When the "Clean & sync subtitles" automation may save a result without asking. */
+function AutofixLimits() {
+  const qc = useQueryClient()
+  const q = useQuery({ queryKey: ['settings'], queryFn: () => api<{ subtitle_autofix?: Autofix; subtitle_trash_days?: number }>('/settings') })
+  const save = useMutation({
+    mutationFn: (v: Record<string, unknown>) => api('/settings', { method: 'PUT', json: v }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['settings'] }); qc.invalidateQueries({ queryKey: ['subfix-review'] }) },
+  })
+  const a = q.data?.subtitle_autofix
+  if (!a) return null
+  const field = (key: keyof Autofix, label: string, unit: string, step = 1) => (
+    <label className="flex items-center gap-2 text-sm text-zinc-400">
+      {label}
+      <input type="number" min={0} step={step} defaultValue={a[key]}
+        onBlur={(e) => { const v = Number(e.target.value); if (!Number.isNaN(v) && v !== a[key]) save.mutate({ subtitle_autofix: { ...a, [key]: v } }) }}
+        className="w-16 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-right text-zinc-100" />
+      <span className="text-zinc-500">{unit}</span>
+    </label>
+  )
+  return (
+    <div className="mt-4 rounded-xl border border-zinc-800 bg-zinc-900/50 px-4 py-3">
+      <div className="text-sm font-medium text-zinc-200">Saved automatically when</div>
+      <p className="mt-0.5 text-xs text-zinc-500">The “Clean & sync subtitles” automation saves a result only within these limits; anything else is left as a proposal to review.</p>
+      <div className="mt-3 flex flex-wrap gap-x-6 gap-y-2">
+        {field('max_changed_pct', 'Lines changed at most', '%')}
+        {field('max_removed_pct', 'Lines removed at most', '%')}
+        {field('max_offset_s', 'Timing moved at most', 's', 0.5)}
+        {field('batch', 'Subtitles per run', '')}
+        <label className="flex items-center gap-2 text-sm text-zinc-400">
+          Removed files kept in the trash
+          <input type="number" min={1} defaultValue={q.data?.subtitle_trash_days ?? 30}
+            onBlur={(e) => { const v = Number(e.target.value); if (v > 0) save.mutate({ subtitle_trash_days: v }) }}
+            className="w-16 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-right text-zinc-100" />
+          <span className="text-zinc-500">days</span>
+        </label>
+      </div>
+    </div>
   )
 }
 

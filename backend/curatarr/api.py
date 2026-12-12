@@ -1031,6 +1031,18 @@ async def item_subtitle_cleanup_run(item_id: int, body: dict | None = None):
                                        item_id=item_id, exclusive=False)}
 
 
+@router.get("/subtitles/proposals")
+async def subtitle_proposals():
+    from . import subauto
+    return await subauto.to_review()
+
+
+@router.post("/subtitles/autofix")
+async def subtitle_autofix():
+    from . import subauto
+    return {"job_id": await jobs.start("subauto", "Clean & sync subtitles", subauto.run)}
+
+
 @router.get("/subtitles/cleanup")
 async def subtitle_cleanup_overview():
     from . import subclean

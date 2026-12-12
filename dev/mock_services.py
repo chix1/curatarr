@@ -577,6 +577,12 @@ async def bz_movies_profile(request: Request):
     return Response(status_code=204)
 
 
+@bazarr.patch("/api/movies")
+@bazarr.patch("/api/series")
+def bz_scan_disk():
+    return Response(status_code=204)
+
+
 @bazarr.delete("/api/movies/subtitles")
 async def bz_movie_delete(request: Request):
     """Like Bazarr: the path must be one of the movie's known subtitles; the file is removed and logged."""

@@ -296,6 +296,7 @@ function Proposal({ fx, labUrl, busy, onAction, onRedo }:
         </span>
         {fx.score_before != null && fx.score_after != null && <span className="text-xs text-zinc-400">score {fx.score_before} → {fx.score_after}</span>}
         {fx.message && <span className="text-xs text-zinc-400">{fx.message}</span>}
+        {pending && fx.review && <span className="text-xs text-amber-300/90">Not saved automatically: {fx.review}</span>}
         <div className="ml-auto flex items-center gap-2 text-xs">
           {pending ? (
             <>

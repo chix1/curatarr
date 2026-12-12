@@ -44,7 +44,7 @@ export function useLiveEvents() {
         const { id } = JSON.parse((e as MessageEvent).data)
         if (id) invalidate(JSON.stringify(['item', id]), JSON.stringify(['item-subs', id]), JSON.stringify(['bazarr', id]), JSON.stringify(['subfix', id]),
           JSON.stringify(['subclean', id]))
-        invalidate('["items"]', '["subclean-overview"]')
+        invalidate('["items"]', '["subclean-overview"]', '["subfix-review"]')
       })
       es.addEventListener('library', () => {
         invalidate('["plex-sections"]', '["items"]', '["item"]', '["stats"]',

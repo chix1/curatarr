@@ -161,7 +161,8 @@ DEFAULT_SETTINGS = {
     "plex_excluded_sections": [],      # Plex library keys left out of curation
     "verify_batch_size": 300,          # files checked against the disk per "Verify a batch" run
     "embedded_batch_size": 20,         # files whose embedded subtitles are read per nightly batch
-    "subtitle_trash_days": 30,         # removed subtitle files are kept in /config/trash this long
+    "subtitle_trash_days": 30,
+    "subtitle_autofix": {"max_changed_pct": 10, "max_removed_pct": 3, "max_offset_s": 5.0, "batch": 200},         # removed subtitle files are kept in /config/trash this long
 }
 
 _db: aiosqlite.Connection | None = None
@@ -182,6 +183,7 @@ async def connect() -> aiosqlite.Connection:
     await subtitles.migrate(_db)
     from . import subfix
     await _db.executescript(subfix.SCHEMA)
+    await subfix.migrate(_db)
     from . import subclean
     await _db.executescript(subclean.SCHEMA)
     # Jobs that were running when the container stopped cannot still be running.

@@ -50,6 +50,21 @@ CREATE TABLE IF NOT EXISTS subfix (
 CREATE INDEX IF NOT EXISTS subfix_sub ON subfix(subtitle_id);
 """
 
+_COLUMNS = {
+    "source_size": "INTEGER",    # the subtitle file the proposal was made from
+    "source_mtime": "REAL",
+    "result_size": "INTEGER",    # the file Curatarr wrote when the proposal was saved
+    "auto": "INTEGER NOT NULL DEFAULT 0",   # made by the automation
+    "review": "TEXT",            # why the automation didn't save it
+}
+
+
+async def migrate(conn):
+    have = {r[1] for r in await (await conn.execute("PRAGMA table_info(subfix)")).fetchall()}
+    for col, typ in _COLUMNS.items():
+        if col not in have:
+            await conn.execute(f"ALTER TABLE subfix ADD COLUMN {col} {typ}")
+
 
 def _config() -> Path:
     from .db import CONFIG_DIR
@@ -343,10 +358,10 @@ async def propose(job: jobs.Job, sub_id: int) -> str:
     await db.execute("UPDATE subfix SET status='rejected' WHERE subtitle_id=? AND status='pending'", (sub_id,))
     nothing = not changes and not sync.get("applied") and src == target
     await db.execute(
-        "INSERT INTO subfix (subtitle_id, item_id, created_at, status, steps, changes, path, target, message, score_before, score_after) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO subfix (subtitle_id, item_id, created_at, status, steps, changes, path, target, message, score_before, score_after, "
+        "source_size, source_mtime) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (sub_id, sub["item_id"], now, "pending", json.dumps(steps), json.dumps(changes), str(proposal), str(target),
-         "Nothing to change" if nothing else None, sub["score"], res.get("score")))
+         "Nothing to change" if nothing else None, sub["score"], res.get("score"), sub["size"], sub["mtime"]))
     msg = (f"Proposal for {sub['ref'] if sub['kind'] == 'external' else 'embedded ' + (sub['language'] or '')}: "
            f"{len(changes)} lines changed" + (f", timing moved {sync.get('offset')} s" if sync.get("applied") else ""))
     await job.log("subtitles", msg, level="success", item_id=sub["item_id"])
@@ -455,7 +470,7 @@ async def proposals_for_item(item_id: int) -> list[dict]:
             continue
         seen.add(r["subtitle_id"])
         out.append({**{k: r[k] for k in ("id", "subtitle_id", "status", "created_at", "target", "message", "score_before",
-                                         "score_after", "backup")},
+                                         "score_after", "backup", "auto", "review")},
                     "target_name": Path(r["target"]).name if r["target"] else None,
                     "steps": json.loads(r["steps"] or "[]"), "changes": json.loads(r["changes"] or "[]")})
     return out
@@ -477,7 +492,8 @@ async def apply(fix_id: int) -> dict:
     tmp = target.with_name(target.name + ".curatarr-tmp")
     shutil.copy(proposal, tmp)
     os.replace(tmp, target)
-    await db.execute("UPDATE subfix SET status='applied', backup=? WHERE id=?", (str(backup) if backup else None, fix_id))
+    await db.execute("UPDATE subfix SET status='applied', backup=?, result_size=? WHERE id=?",
+                     (str(backup) if backup else None, target.stat().st_size, fix_id))
     await events.log("subtitles", f"Saved {target.name}" + (f" (original kept in /config/backup)" if backup else ""),
                      level="success", item_id=fix["item_id"])
     await _after_write(fix["item_id"])
