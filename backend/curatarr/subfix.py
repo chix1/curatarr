@@ -28,6 +28,7 @@ from . import db, events, jobs
 from .paths import map_path
 from .subtitles import analyse_text, similarity
 
+TIDY_RULES = Path(__file__).parent / "data" / "cleanit-curatarr.yml"
 SUBCLEANER_ZIP = "https://codeload.github.com/KBlixt/subcleaner/zip/refs/heads/master"
 
 SCHEMA = """
@@ -65,7 +66,7 @@ def tools() -> dict:
     return {
         "subcleaner": {"installed": subcleaner_path().exists(), "what": "Removes ads (Swedish and English profiles)",
                        "note": "No licence, so it can't ship in the image; downloaded from GitHub into /config on request"},
-        "cleanit": {"installed": bool(shutil.which("cleanit")), "what": "OCR errors (English) and hearing-impaired cues"},
+        "cleanit": {"installed": bool(shutil.which("cleanit")), "what": "OCR errors (English), hearing-impaired cues, spacing and punctuation (Curatarr's rule set)"},
         "ffsubsync": {"installed": bool(shutil.which("ffsubsync")), "what": "Timing and framerate, against another subtitle of the same title"},
     }
 
@@ -267,7 +268,8 @@ async def propose(job: jobs.Job, sub_id: int) -> str:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         text = raw.decode("cp1252", "replace")
-    fixed = ftfy.fix_text(text)
+    # Only repair broken characters: keep curly quotes (”), dashes and the like as the subtitler wrote them.
+    fixed = ftfy.fix_text(text, uncurl_quotes=False, fix_character_width=False, fix_latin_ligatures=False)
     pysubs2.SSAFile.from_string(fixed).save(str(current), format_="srt", encoding="utf-8")
     original = _cues(current)
     steps = [{"tool": "ftfy", "what": "Broken characters",
@@ -287,7 +289,7 @@ async def propose(job: jobs.Job, sub_id: int) -> str:
         steps.append({"tool": tool, "what": what, "changed": len(ch), "changes": ch[:200]})
         current = nxt
 
-    await job.set_total(4)
+    await job.set_total(5)
     if subcleaner_path().exists():
         await job.advance(0, message="subcleaner: ads")
         await step(1, "subcleaner", "Ads", lambda f: [sys.executable, str(subcleaner_path()), str(f), "-l", lang, "--no-log", "--silent"])
@@ -300,11 +302,15 @@ async def propose(job: jobs.Job, sub_id: int) -> str:
     if lang == "en":
         await step(2, "cleanit", "OCR errors", lambda f: ["cleanit", "-l", lang, "-t", "ocr", str(f)])
     await step(3, "cleanit", "Hearing-impaired cues", lambda f: ["cleanit", "-l", lang, "-t", "no-sdh", str(f)])
+    # Curatarr's own pick of tidy-up rules, run by cleanit: spaces before punctuation and inside
+    # quotes, double spaces, missing spaces after commas and full stops, dialogue dashes.
+    await step(4, "cleanit", "Spacing and punctuation",
+               lambda f: ["cleanit", "-c", str(TIDY_RULES), "-l", lang, "-t", "curatarr-tidy", str(f)])
     await job.advance(1, message="ffsubsync")
     ref, ref_name, trusted = await _reference(sub)
     sync = {"tool": "ffsubsync", "what": "Timing"}
     if ref:
-        out_file = work / f"step4.{lang}.srt"
+        out_file = work / f"step5.{lang}.srt"
         code, out = await _run(["ffsubsync", str(ref), "-i", str(current), "-o", str(out_file)], cwd=work, timeout=900)
         off = re.search(r"offset seconds:\s*(-?[\d.]+)", out)
         scale = re.search(r"framerate scale factor:\s*([\d.]+)", out)

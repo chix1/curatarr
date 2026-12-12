@@ -172,7 +172,7 @@ def analyse_text(raw: bytes, fmt: str, language: str | None, video_duration: flo
         for c in cues:
             if MOJIBAKE_RE.search(c[2]):
                 _example(moji_examples, c[2], c[0])
-        cues = [(a, b, ftfy.fix_text(t)) for a, b, t in cues]
+        cues = [(a, b, ftfy.fix_text(t, uncurl_quotes=False)) for a, b, t in cues]
     cues.sort(key=lambda c: c[0])
     m["cues"] = len(cues)
     if not cues:

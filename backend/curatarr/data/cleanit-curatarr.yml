@@ -1,0 +1,85 @@
+# Curatarr's tidy-up rules for cleanit (run with: cleanit -c this-file -t curatarr-tidy).
+#
+# Taken from cleanit's own "tidy" rules (Apache-2.0, github.com/ratoaq2/cleanit), minus the ones
+# that change the subtitler's style instead of fixing mistakes:
+#   - drop-starting-dash-for-single-lines: a single line starting with "-" is often a sentence
+#     continued from the previous subtitle ("ut-" … "-hur"); removing only that dash breaks the pair
+#   - replace "--" with "...": a style choice
+# plus rules cleanit lacks: spaces inside quotes, spaces before punctuation anywhere on a line,
+# and a missing space after a full stop between two words.
+# Every rule works on one subtitle (cue) at a time.
+
+templates:
+  - &tidy
+    tags:
+      - curatarr-tidy
+    priority: -10000
+
+rules:
+  curatarr-multiple-spaces:
+    <<: *tidy
+    patterns: '[ \t]{2,}'
+    replacement: ' '
+
+  curatarr-only-punctuation-lines:
+    <<: *tidy
+    patterns: '^\s*\.+\s*$'
+
+  curatarr-orphan-dash-lines:
+    <<: *tidy
+    patterns:
+      - '\n[ \t]*-[ \t]*(?=\n|$)'
+      - '^[ \t]*-[ \t]*\n'
+    replacement: ''
+
+  curatarr-two-dots-to-ellipsis:
+    <<: *tidy
+    patterns: '(?<!\.)\.{2}(?!\.)'
+    replacement: '...'
+
+  curatarr-space-before-punctuation:
+    <<: *tidy
+    # "Hej ." → "Hej."  "Vad ?" → "Vad?"  (not before "..." in the middle of a line, a style choice)
+    patterns: '(?P<x>[\w"”’)\]])[ \t]+(?P<y>[,;:!?]+|\.(?!\.))(?=[\s"”’)\]]|$)'
+    replacement: '\g<x>\g<y>'
+
+  curatarr-space-before-final-ellipsis:
+    <<: *tidy
+    patterns: '(?P<x>\S)[ \t]+(?P<y>\.{3})$'
+    flags: multiline
+    replacement: '\g<x>\g<y>'
+
+  curatarr-space-after-comma:
+    <<: *tidy
+    patterns: '(?P<x>[[:upper:][:lower:]]),(?P<y>[[:upper:][:lower:]])'
+    replacement: '\g<x>, \g<y>'
+
+  curatarr-space-after-full-stop:
+    <<: *tidy
+    # "vet.Du" → "vet. Du"; needs two lower-case letters before and a capital word after,
+    # so abbreviations (t.ex., U.S.A.) and numbers are left alone
+    patterns: '(?P<x>[[:lower:]]{2})(?P<y>[.!?])(?P<z>[[:upper:]][[:lower:]])'
+    replacement: '\g<x>\g<y> \g<z>'
+
+  curatarr-spaces-inside-quotes:
+    <<: *tidy
+    # ” hej” → ”hej”   "hej " → "hej"
+    # Quotes are paired from the start of the line, so in ”ja” och ”nej” the text between two
+    # pairs is never taken for a quote; only pairs with a space inside match, so the rule stops.
+    patterns:
+      - '(?m)^(?P<pre>(?:[^"“”«»\n]*["“”«»][^"“”«»\n]*["“”«»])*[^"“”«»\n]*)(?P<o>["“”«])[ \t]+(?P<t>[^"“”«»\n]*?[^\s"“”«»])[ \t]*(?P<c>["“”»])'
+      - '(?m)^(?P<pre>(?:[^"“”«»\n]*["“”«»][^"“”«»\n]*["“”«»])*[^"“”«»\n]*)(?P<o>["“”«])(?P<t>[^"“”«»\n]*?[^\s"“”«»])[ \t]+(?P<c>["“”»])'
+    replacement: '\g<pre>\g<o>\g<t>\g<c>'
+
+  curatarr-dialogue-dash-first:
+    <<: *tidy
+    # two speakers: "-Hej\n-Hallå" → "- Hej\n- Hallå" (only when a later line also starts with "-")
+    priority: -9000
+    patterns: '\A-(?=[^\s\-])(?=[^\n]*\n-)'
+    replacement: '- '
+
+  curatarr-dialogue-dash-next:
+    <<: *tidy
+    priority: -9500
+    patterns: '\A(?P<pre>-[^\n]*\n(?:[^\n]*\n)*?)-(?=[^\s\-])'
+    replacement: '\g<pre>- '
