@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS automation (
 
 
 def _job_types():
-    from . import bazarr, final, fixes, library, muxarr, plexmedia, scanner, subauto, subclean, subembed, subtitles
+    from . import bazarr, cleanup, final, fixes, library, muxarr, plexmedia, scanner, subauto, subclean, subembed, subtitles
     return {
         "sync": {"details": 'Asks Plex for new and changed titles and files, and Radarr/Sonarr for their movies, series and custom-format scores. Only what changed is stored. Reads nothing from disk. Talks to: Plex, Radarr, Sonarr (reads only).',
                  "label": "Library sync", "touches_disks": False,
@@ -85,6 +85,10 @@ def _job_types():
                               "description": "Run Clean & sync on the subtitle that stays for each language (not approved ones). "
                                              "Saved only when the result is clearly safe; everything else is left as a proposal to review.",
                               "run": lambda job: subauto.run(job)},
+        "cleanup": {"details": "Checks every clean-up rule against the library: titles that match are queued (and shown in the rule's Plex collection if it has one); titles that no longer match leave the queue. Titles that have waited the rule's number of days are handled by Radarr or Sonarr: deleted with their files, unmonitored, or unmonitored with the files deleted, and added to the import list exclusions if the rule says so; at most the rule's limit per run. Titles you keep, and titles locked as final, are never touched. Talks to: Radarr, Sonarr (delete, unmonitor, exclusions), Plex (collection, folder scan).",
+                    "label": "Clean-up rules", "touches_disks": False,
+                    "description": "Queue titles that match the clean-up rules, and have Radarr/Sonarr remove the ones whose waiting time is over.",
+                    "run": lambda job: cleanup.run(job)},
         "final_locks": {"details": 'For titles locked as final: unmonitors them again if Radarr/Sonarr monitor them, and flags files that changed since locking. Talks to: Radarr, Sonarr (reads, unmonitors).',
                  "label": "Check final locks", "touches_disks": False,
                         "description": "Titles locked as final: unmonitor them again if Radarr/Sonarr monitor them, and flag files that changed since.",
@@ -127,6 +131,7 @@ DEFAULTS = [
     ("Clean & sync subtitles", "subtitles_autofix", {"type": "daily", "time": "02:30"}, 0),
     ("Remove replaced embedded subtitles", "subtitles_embedded_strip", {"type": "daily", "time": "03:00"}, 0),
     ("Remove extra subtitles", "subtitles_cleanup", {"type": "daily", "time": "04:30"}, 0),
+    ("Clean-up rules", "cleanup", {"type": "daily", "time": "05:30"}, 1),
     ("Check final locks", "final_locks", {"type": "interval", "hours": 1}, 1),
     ("Check Bazarr locks", "bazarr_locks", {"type": "interval", "hours": 1}, 1),
     ("Muxarr: pick up processed files", "muxarr_pickup", {"type": "interval", "hours": 1}, 1),

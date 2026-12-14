@@ -293,6 +293,64 @@ def status_sessions():
     return {"MediaContainer": {"size": len(items), "Metadata": items}}
 
 
+COLLECTIONS: dict[str, dict] = {}
+
+
+@plex.post("/library/collections")
+def plex_create_collection(title: str, sectionId: str, type: int = 1):
+    cid = str(9000 + len(COLLECTIONS))
+    COLLECTIONS[cid] = {"title": title, "section": sectionId, "items": [], "home": False}
+    return {"MediaContainer": {"Metadata": [{"ratingKey": cid, "title": title}]}}
+
+
+@plex.get("/library/collections/{cid}")
+def plex_collection(cid: str):
+    if cid not in COLLECTIONS:
+        return Response(status_code=404)
+    return {"MediaContainer": {"Metadata": [{"ratingKey": cid, "title": COLLECTIONS[cid]["title"]}]}}
+
+
+@plex.get("/library/collections/{cid}/children")
+def plex_collection_children(cid: str):
+    return {"MediaContainer": {"Metadata": [{"ratingKey": k} for k in COLLECTIONS.get(cid, {}).get("items", [])]}}
+
+
+@plex.put("/library/collections/{cid}/items")
+def plex_collection_add(cid: str, uri: str):
+    keys = uri.rsplit("/", 1)[-1].split(",")
+    COLLECTIONS[cid]["items"] += [k for k in keys if k not in COLLECTIONS[cid]["items"]]
+    return {"MediaContainer": {}}
+
+
+@plex.delete("/library/collections/{cid}/items/{key}")
+def plex_collection_remove(cid: str, key: str):
+    COLLECTIONS[cid]["items"] = [k for k in COLLECTIONS[cid]["items"] if k != key]
+    return Response(status_code=200)
+
+
+@plex.delete("/library/collections/{cid}")
+def plex_collection_delete(cid: str):
+    COLLECTIONS.pop(cid, None)
+    return Response(status_code=200)
+
+
+@plex.post("/hubs/sections/{section}/manage")
+def plex_hub_manage(section: str, metadataItemId: str, promotedToOwnHome: int = 0):
+    COLLECTIONS[metadataItemId]["home"] = bool(promotedToOwnHome)
+    return {"MediaContainer": {"Hub": [{}]}}
+
+
+@plex.get("/library/sections/{section}/refresh")
+def plex_section_refresh(section: str, path: str = ""):
+    COLLECTIONS.setdefault("_scans", {"items": []})["items"].append(path)
+    return Response(status_code=200)
+
+
+@plex.get("/_test/collections")
+def plex_test_collections():
+    return COLLECTIONS
+
+
 @plex.get("/_test/player")
 def test_player():
     return {"timeline": TIMELINE, "stopped": STOPPED, "leftover": LEFTOVER["on"]}
@@ -353,6 +411,56 @@ def arr_status():
     return {"version": "5.14.0-mock"}
 
 
+# What clean-up rules filter on (Radarr's ratings, dates, tags …), and what the rules did.
+RMETA = {
+    "Arrival": {"ratings": {"imdb": {"value": 7.9, "votes": 750000}, "tmdb": {"value": 7.6, "votes": 18000},
+                            "rottenTomatoes": {"value": 94, "votes": 0}}, "genres": ["Drama", "Science Fiction"],
+                "inCinemas": "2016-11-11T00:00:00Z", "added": "2023-01-05T10:00:00Z", "tags": [1], "originalLanguage": {"name": "English"},
+                "certification": "PG-13", "runtime": 116, "popularity": 41.2},
+    "Blade Runner 2049": {"ratings": {"imdb": {"value": 8.0, "votes": 650000}}, "genres": ["Science Fiction"],
+                          "inCinemas": "2017-10-06T00:00:00Z", "added": "2024-02-01T10:00:00Z", "originalLanguage": {"name": "English"}},
+    "Foreign Film": {"ratings": {"imdb": {"value": 4.2, "votes": 312}, "tmdb": {"value": 5.1, "votes": 40}}, "genres": ["Drama"],
+                     "inCinemas": "1958-04-02T00:00:00Z", "added": "2021-06-01T10:00:00Z", "originalLanguage": {"name": "French"}},
+}
+ARR_DONE: list[dict] = []
+DELETED_MOVIES: set[int] = set()
+
+
+@arr.get("/api/v3/tag")
+def arr_tags():
+    return [{"id": 1, "label": "keep"}]
+
+
+@arr.delete("/api/v3/movie/{movie_id}")
+def radarr_delete(movie_id: int, deleteFiles: bool = False, addImportExclusion: bool = False):
+    DELETED_MOVIES.add(movie_id)
+    ARR_DONE.append({"what": "delete movie", "id": movie_id, "deleteFiles": deleteFiles, "exclusion": addImportExclusion})
+    return Response(status_code=200)
+
+
+@arr.post("/api/v3/exclusions")
+async def radarr_exclusion(request: Request):
+    ARR_DONE.append({"what": "exclusion", **(await request.json())})
+    return {"id": len(ARR_DONE)}
+
+
+@arr.delete("/api/v3/moviefile/bulk")
+async def radarr_moviefile_bulk(request: Request):
+    ARR_DONE.append({"what": "delete movie files", **(await request.json())})
+    return {}
+
+
+@arr.delete("/api/v3/series/{series_id}")
+def sonarr_delete(series_id: int, deleteFiles: bool = False, addImportListExclusion: bool = False):
+    ARR_DONE.append({"what": "delete series", "id": series_id, "deleteFiles": deleteFiles, "exclusion": addImportListExclusion})
+    return Response(status_code=200)
+
+
+@arr.get("/_test/arr")
+def arr_done():
+    return ARR_DONE
+
+
 @arr.get("/api/v3/movie")
 def radarr_movies():
     out = []
@@ -365,7 +473,9 @@ def radarr_movies():
                         "monitored": True, "path": f"/movies/{m['file'].rsplit('/', 1)[0]}", "hasFile": True,
                         "movieFile": {"path": f"/movies/{m['file']}", "quality": {"quality": {"name": "Bluray-2160p"}}}})
             continue
-        out.append({"id": i + 1, "title": m["title"], "year": m["year"], "tmdbId": int(m["tmdb"]), "imdbId": m["imdb"],
+        if i + 1 in DELETED_MOVIES:
+            continue
+        out.append({**RMETA.get(m["title"], {}), "id": i + 1, "title": m["title"], "year": m["year"], "tmdbId": int(m["tmdb"]), "imdbId": m["imdb"],
                     "monitored": MONITORED.get(("m", i + 1), i != 1), "qualityProfileId": 1, "titleSlug": m["title"].lower().replace(" ", "-"),
                     "path": f"/movies/{m['title']}", "hasFile": True,
                     "movieFile": {"id": 100 + i, "path": f"/movies/{m['file']}", "size": 4_000_000_000, "releaseGroup": "GRP",
@@ -379,7 +489,9 @@ def radarr_movies():
                 "monitored": True, "hasFile": True, "path": "/movies/movies/Downloaded Elsewhere (2020)",
                 "movieFile": {"path": "/movies/movies/Downloaded Elsewhere (2020)/Downloaded Elsewhere (2020).mkv"}})
     for m in FOREIGN:   # managed by Radarr, lives in the excluded library
-        out.append({"id": 300, "title": m["title"], "year": m["year"], "tmdbId": int(m["tmdb"]), "monitored": True,
+        if 300 in DELETED_MOVIES:
+            continue
+        out.append({**RMETA.get(m["title"], {}), "id": 300, "title": m["title"], "year": m["year"], "tmdbId": int(m["tmdb"]), "monitored": True,
                     "hasFile": True, "path": f"/movies/{m['file'].rsplit('/', 1)[0]}", "movieFile": {"path": f"/movies/{m['file']}"}})
     return out
 

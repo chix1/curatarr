@@ -66,6 +66,9 @@ def _meta(row: dict) -> dict:
         "edition": row.get("editionTitle"),
         "child_count": row.get("childCount"),
         "leaf_count": row.get("leafCount"),
+        "view_count": row.get("viewCount"),            # the Plex owner's views
+        "last_viewed_at": row.get("lastViewedAt"),
+        "viewed_leaf_count": row.get("viewedLeafCount"),
     }
     return {k: v for k, v in keep.items() if v not in (None, [], "")}
 
@@ -193,12 +196,54 @@ def _cf(file: dict | None, profile: dict | None):
             "release_group": file.get("releaseGroup"), "quality": ((file.get("quality") or {}).get("quality") or {}).get("name")}
 
 
+async def _tag_names(client) -> dict:
+    try:
+        return {t["id"]: t.get("label") for t in await client.get("/api/v3/tag") or []}
+    except Exception:  # noqa: BLE001 - tags are a nicety
+        return {}
+
+
+def _ratings(r: dict | None) -> dict:
+    """Radarr: {imdb: {value, votes}, tmdb: ..., rottenTomatoes, metacritic, trakt}; Sonarr: {value, votes}."""
+    if not r:
+        return {}
+    if "value" in r:
+        return {"sonarr": {"value": r.get("value"), "votes": r.get("votes")}}
+    return {k: {"value": v.get("value"), "votes": v.get("votes")} for k, v in r.items() if isinstance(v, dict)}
+
+
+def _movie_meta(m: dict, tags: dict) -> dict:
+    """What the clean-up rules can filter on, as Radarr has it."""
+    return {k: v for k, v in {
+        "ratings": _ratings(m.get("ratings")), "popularity": m.get("popularity"), "genres": m.get("genres") or [],
+        "tags": [tags.get(t, str(t)) for t in m.get("tags") or []], "added": m.get("added"),
+        "in_cinemas": m.get("inCinemas"), "physical_release": m.get("physicalRelease"), "digital_release": m.get("digitalRelease"),
+        "runtime": m.get("runtime"), "certification": m.get("certification"), "studio": m.get("studio"),
+        "original_language": (m.get("originalLanguage") or {}).get("name"), "status": m.get("status"),
+        "size_on_disk": m.get("sizeOnDisk"), "has_file": m.get("hasFile"), "collection": (m.get("collection") or {}).get("title"),
+        "year": m.get("year"), "keywords": m.get("keywords") or [],
+    }.items() if v not in (None, "", [], {})}
+
+
+def _series_meta(s: dict, tags: dict) -> dict:
+    st = s.get("statistics") or {}
+    return {k: v for k, v in {
+        "ratings": _ratings(s.get("ratings")), "genres": s.get("genres") or [], "tags": [tags.get(t, str(t)) for t in s.get("tags") or []],
+        "added": s.get("added"), "first_aired": s.get("firstAired"), "last_aired": s.get("lastAired"), "status": s.get("status"),
+        "network": s.get("network"), "runtime": s.get("runtime"), "certification": s.get("certification"),
+        "original_language": (s.get("originalLanguage") or {}).get("name"), "year": s.get("year"),
+        "size_on_disk": st.get("sizeOnDisk"), "episode_files": st.get("episodeFileCount"), "episodes": st.get("totalEpisodeCount"),
+        "seasons": st.get("seasonCount"), "ended": s.get("ended"),
+    }.items() if v not in (None, "", [], {})}
+
+
 async def sync_arr(job: jobs.Job):
     """Link Plex items to Radarr movies and Sonarr series. Plex stays the source of the library."""
     for conn in await connections("radarr"):
         radarr = client_for(conn)
         movies = await radarr.movies()
         profiles = await _profiles(radarr)
+        tags = await _tag_names(radarr)
         by_tmdb = {str(m.get("tmdbId")): m for m in movies if m.get("tmdbId")}
         rows = await db.fetchall("SELECT id, tmdb_id FROM item WHERE kind='movie'")
         statements, linked = [], 0
@@ -212,10 +257,11 @@ async def sync_arr(job: jobs.Job):
             profile = profiles.get(m.get("qualityProfileId"))
             cf = _cf(mf, profile) if mf else None
             statements.append(("UPDATE item SET arr_id=?, arr_monitored=?, arr_path=?, arr_quality=?, arr_conn_id=?, "
-                               "arr_cf_score=?, arr_cf_min=?, arr_cf=?, arr_profile_id=?, arr_cf_cutoff=? WHERE id=?",
+                               "arr_cf_score=?, arr_cf_min=?, arr_cf=?, arr_profile_id=?, arr_cf_cutoff=?, arr_meta=? WHERE id=?",
                                (m["id"], int(bool(m.get("monitored"))), mf.get("path") or m.get("path"), quality, conn["id"],
                                 (cf or {}).get("score"), (cf or {}).get("score"), json.dumps(cf) if cf else None,
-                                m.get("qualityProfileId"), (profile or {}).get("cutoffFormatScore"), r["id"])))
+                                m.get("qualityProfileId"), (profile or {}).get("cutoffFormatScore"),
+                                json.dumps(_movie_meta(m, tags)), r["id"])))
         catalog = [("DELETE FROM arr_item WHERE conn_id=?", (conn["id"],))]
         for m in movies:
             mf = m.get("movieFile") or {}
@@ -227,13 +273,14 @@ async def sync_arr(job: jobs.Job):
         catalog += await _unmapped_folders(radarr, conn)
         await db.executemany([("UPDATE item SET arr_id=NULL, arr_monitored=NULL, arr_path=NULL, arr_quality=NULL, "
                                "arr_conn_id=NULL, arr_cf_score=NULL, arr_cf_min=NULL, arr_cf=NULL, arr_profile_id=NULL, "
-                               "arr_cf_cutoff=NULL WHERE kind='movie'", ())] + statements + catalog)
+                               "arr_cf_cutoff=NULL, arr_meta=NULL WHERE kind='movie'", ())] + statements + catalog)
         await job.log("radarr", f"{conn['name']}: {len(movies)} movies in Radarr, {linked} linked to Plex by TMDB id",
                       level="success")
     for conn in await connections("sonarr"):
         sonarr = client_for(conn)
         series = await sonarr.series()
         profiles = await _profiles(sonarr)
+        tags = await _tag_names(sonarr)
         by_tvdb = {str(s.get("tvdbId")): s for s in series if s.get("tvdbId")}
         rows = await db.fetchall("SELECT id, tvdb_id FROM item WHERE kind='show'")
         statements, linked = [], 0
@@ -244,9 +291,9 @@ async def sync_arr(job: jobs.Job):
             linked += 1
             profile = profiles.get(s.get("qualityProfileId"))
             statements.append(("UPDATE item SET arr_id=?, arr_monitored=?, arr_path=?, arr_conn_id=?, arr_profile_id=?, "
-                               "arr_cf_cutoff=? WHERE id=?",
+                               "arr_cf_cutoff=?, arr_meta=? WHERE id=?",
                                (s["id"], int(bool(s.get("monitored"))), s.get("path"), conn["id"], s.get("qualityProfileId"),
-                                (profile or {}).get("cutoffFormatScore"), r["id"])))
+                                (profile or {}).get("cutoffFormatScore"), json.dumps(_series_meta(s, tags)), r["id"])))
         catalog = [("DELETE FROM arr_item WHERE conn_id=?", (conn["id"],))]
         for s_ in series:
             st = s_.get("statistics") or {}
@@ -257,7 +304,7 @@ async def sync_arr(job: jobs.Job):
                              st.get("sizeOnDisk"), int(bool(s_.get("monitored"))))))
         catalog += await _unmapped_folders(sonarr, conn)
         await db.executemany([("UPDATE item SET arr_id=NULL, arr_monitored=NULL, arr_path=NULL, arr_conn_id=NULL, "
-                               "arr_profile_id=NULL, arr_cf_cutoff=NULL WHERE kind='show'", ())]
+                               "arr_profile_id=NULL, arr_cf_cutoff=NULL, arr_meta=NULL WHERE kind='show'", ())]
                              + statements + catalog)
         await _sonarr_scores(job, sonarr, conn, by_tvdb, profiles)
         await job.log("sonarr", f"{conn['name']}: {len(series)} series in Sonarr, {linked} linked to Plex by TVDB id",

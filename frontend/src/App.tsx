@@ -6,6 +6,7 @@ import Detail from './pages/Detail'
 import ActivityPage from './pages/Activity'
 import Unmatched from './pages/Unmatched'
 import Fixes from './pages/Fixes'
+import Cleanup from './pages/Cleanup'
 import Automations from './pages/Automations'
 import Calendar from './pages/Calendar'
 import SettingsPage from './pages/Settings'
@@ -30,6 +31,7 @@ export default function App() {
         <Route path="/subtitles" element={<Subtitles />} />
         <Route path="/unmatched" element={<Unmatched />} />
         <Route path="/fixes" element={<Fixes />} />
+        <Route path="/cleanup" element={<Cleanup />} />
         <Route path="/automations" element={<Automations />} />
         <Route path="/calendar" element={<Calendar />} />
         <Route path="/activity" element={<ActivityPage />} />

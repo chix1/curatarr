@@ -192,6 +192,8 @@ async def connect() -> aiosqlite.Connection:
     await _db.executescript(final.SCHEMA)
     from . import muxarr
     await _db.executescript(muxarr.SCHEMA)
+    from . import cleanup
+    await _db.executescript(cleanup.SCHEMA)
     # Jobs that were running when the container stopped cannot still be running.
     await _db.execute("UPDATE job SET status='failed', message='Interrupted by restart', "
                       "finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE status IN ('queued','running','paused')")
@@ -214,6 +216,8 @@ async def _migrate(conn):
             await conn.execute(f"ALTER TABLE item ADD COLUMN {col} INTEGER")
     if "arr_cf" not in item_cols:
         await conn.execute("ALTER TABLE item ADD COLUMN arr_cf TEXT")
+    if "arr_meta" not in item_cols:
+        await conn.execute("ALTER TABLE item ADD COLUMN arr_meta TEXT")   # ratings, votes, dates, tags … for clean-up rules
     async with conn.execute("PRAGMA table_info(job)") as cur:
         job_cols = {r[1] for r in await cur.fetchall()}
     if "automation_id" not in job_cols:

@@ -707,6 +707,71 @@ async def fixes_color(status: str | None = None):
     return await fixes.color_overview(status)
 
 
+# ---------------------------------------------------------------- clean-up rules
+
+@router.get("/cleanup")
+async def cleanup_overview():
+    from . import cleanup
+    return await cleanup.overview()
+
+
+@router.post("/cleanup/preview")
+async def cleanup_preview(body: dict = Body()):
+    from . import cleanup
+    return await cleanup.preview(body)
+
+
+@router.post("/cleanup/rules")
+async def cleanup_save(body: dict = Body()):
+    from . import cleanup
+    return await cleanup.save(body)
+
+
+@router.delete("/cleanup/rules/{rule_id}")
+async def cleanup_delete(rule_id: int):
+    from . import cleanup
+    await cleanup.delete_rule(rule_id)
+    return {"ok": True}
+
+
+@router.get("/cleanup/rules/{rule_id}")
+async def cleanup_queue(rule_id: int):
+    from . import cleanup
+    try:
+        return await cleanup.queue(rule_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from e
+
+
+@router.post("/cleanup/rules/{rule_id}/run")
+async def cleanup_run(rule_id: int):
+    from . import cleanup
+    return {"job_id": await jobs.start(f"cleanup:{rule_id}", "Clean-up rule", lambda job: cleanup.run(job, rule_id))}
+
+
+@router.post("/cleanup/rules/{rule_id}/remove")
+async def cleanup_remove(rule_id: int, body: dict = Body()):
+    from . import cleanup
+    ids = [int(i) for i in body.get("item_ids") or []]
+    if not ids:
+        raise HTTPException(422, "item_ids required")
+    return {"job_id": await jobs.start(f"cleanup-now:{rule_id}", f"Remove {len(ids)} title{'s' if len(ids) != 1 else ''}",
+                                       lambda job: cleanup.remove_now(rule_id, ids, job, body.get("action"), body.get("list_exclusion")))}
+
+
+@router.post("/cleanup/keep")
+async def cleanup_keep(body: dict = Body()):
+    from . import cleanup
+    await cleanup.keep(int(body["item_id"]), body.get("rule_id"), bool(body.get("keep", True)), body.get("note"))
+    return {"ok": True}
+
+
+@router.get("/cleanup/history")
+async def cleanup_history():
+    from . import cleanup
+    return {"history": await cleanup.history()}
+
+
 @router.get("/fixes/subtitles")
 async def fixes_subtitles(kind: str | None = None):
     from . import subproblems

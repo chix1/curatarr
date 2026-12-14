@@ -104,6 +104,13 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
   is external and not approved, once per version of the file. Saved only within set limits (share of lines changed
   and removed, timing moved only against an embedded subtitle, usual framerates); everything else is left as a
   proposal with the reason, listed on the Subtitles page
+- [x] **Clean-up rules** (inspired by Maintainerr): rule groups for movies or series with sections of conditions
+  (AND before OR) on Plex, Radarr/Sonarr and Curatarr fields: year and release dates, IMDb/TMDB/Trakt ratings and
+  votes, Rotten Tomatoes, Metacritic, popularity, genres, tags, language, watched and last watched, size, resolution,
+  codec, HDR, audio and subtitle languages, custom-format score, final lock. A live preview shows what matches and
+  why. Matches wait a set number of days (optionally as a "Leaving soon" collection in Plex) and are then deleted,
+  unmonitored, or unmonitored with the files deleted, by Radarr/Sonarr, optionally with an import list exclusion; a
+  limit per run, titles you keep and titles locked as final are never touched, and every action is in the history
 - [x] **Subtitle problems under Fixes**: Muxarr failures (with its log), missing languages (Bazarr search),
   poor subtitles (Clean & sync, Bazarr search), unreadable ones, proposals, extra files and embedded tracks to remove
 - [x] **Languages you don't keep**: Muxarr removes embedded subtitle and audio tracks by its own profile (queued
