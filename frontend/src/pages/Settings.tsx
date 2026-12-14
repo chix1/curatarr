@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { copyText } from '../lib/clipboard'
 import { Check, Copy, Plus, RefreshCcw, ScanLine, Trash2, X } from 'lucide-react'
 import clsx from 'clsx'
 import { api, timeAgo, type Connection, type Settings } from '../lib/api'
@@ -395,13 +396,26 @@ function Webhooks() {
 }
 
 function CopyRow({ label, value }: { label: string; value: string }) {
-  const [copied, setCopied] = useState(false)
+  const [state, setState] = useState<'idle' | 'copied' | 'select'>('idle')
+  const field = useRef<HTMLInputElement>(null)
+  const copy = async () => {
+    if (await copyText(value)) {
+      setState('copied')
+    } else {
+      field.current?.select()        // the browser refused: leave it selected for Ctrl+C
+      setState('select')
+    }
+    setTimeout(() => setState('idle'), 2500)
+  }
   return (
     <div className="flex items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-900/50 px-3 py-2 text-sm">
       <span className="w-24 text-zinc-400">{label}</span>
-      <code className="flex-1 truncate text-zinc-200">{value}</code>
-      <button onClick={() => { navigator.clipboard.writeText(value); setCopied(true); setTimeout(() => setCopied(false), 1500) }}
-        className="text-zinc-400 hover:text-zinc-100">{copied ? <Check size={15} /> : <Copy size={15} />}</button>
+      <input ref={field} readOnly value={value} onFocus={(e) => e.target.select()}
+        className="flex-1 truncate bg-transparent font-mono text-zinc-200 outline-none" />
+      {state === 'select' && <span className="text-xs text-amber-300">Press Ctrl+C</span>}
+      <button onClick={copy} title="Copy" className="text-zinc-400 hover:text-zinc-100">
+        {state === 'copied' ? <Check size={15} className="text-emerald-400" /> : <Copy size={15} />}
+      </button>
     </div>
   )
 }
