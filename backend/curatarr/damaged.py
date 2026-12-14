@@ -68,7 +68,7 @@ async def overview() -> dict:
         st = state.get(name) or {}
         if st.get("status") == "dismissed":
             continue
-        rows.append(_row(name, f.get("item"), f.get("error"), f.get("file_path"), st))
+        rows.append(_row(name, f.get("item"), f.get("error"), f.get("file_path"), st, f.get("real_name")))
     # Ones being replaced, or replaced lately, whose Muxarr failure is no longer the latest result.
     for name, st in state.items():
         if name in seen or st["status"] in ("dismissed", "damaged"):
@@ -82,9 +82,9 @@ async def overview() -> dict:
     return {"items": rows, "counts": counts}
 
 
-def _row(name, item, error, path, st) -> dict:
+def _row(name, item, error, path, st, real=None) -> dict:
     from .subproblems import _title
-    return {"file_name": name, "item_id": (item or {}).get("id") or st.get("item_id"),
+    return {"file_name": name, "real_name": real or name, "item_id": (item or {}).get("id") or st.get("item_id"),
             "poster_id": (item or {}).get("id"), "name": _title(item) if item else name, "path": path,
             "error": error, "status": st.get("status") or "damaged", "release": st.get("release"),
             "note": st.get("note"), "updated_at": st.get("updated_at")}

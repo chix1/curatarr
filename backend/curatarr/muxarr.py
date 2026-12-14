@@ -13,6 +13,7 @@ Curatarr read-only (default /muxarr); Muxarr's file is never opened for writing.
 """
 import asyncio
 import os
+import re
 import shutil
 import sqlite3
 from datetime import datetime, timezone
@@ -65,6 +66,26 @@ async def _reread(job: jobs.Job | None, rows: list[dict]):
         events.item_changed(i)
 
 
+PATH_IN_TEXT = re.compile(r"(/[^\n]+?\.(?:mkv|mp4|m4v|avi|ts|mov|webm))\b", re.I)
+
+
+def path_in(text: str | None) -> str | None:
+    """The media file path a Muxarr message mentions ("…while processing /data/…/file.mkv. Error: …")."""
+    m = PATH_IN_TEXT.search(text or "")
+    return m.group(1) if m else None
+
+
+async def _item_for(row: dict) -> int | None:
+    """The title a recorded event belongs to, found from its path when the name was a display name."""
+    for cand in (row.get("file_path"), path_in(row.get("error")), row.get("file_name")):
+        if not cand:
+            continue
+        rows = await _rows_for(Path(cand).name)
+        if rows:
+            return rows[0]["item_id"]
+    return None
+
+
 async def record(event: str, name: str | None, path: str | None, error: str | None, via: str) -> int | None:
     rows = await _rows_for(name) if name else []
     item_id = rows[0]["item_id"] if rows else None
@@ -76,7 +97,9 @@ async def record(event: str, name: str | None, path: str | None, error: str | No
 async def handle_webhook(body: dict) -> dict:
     """Muxarr's own Webhook notification (see the module notes)."""
     event = body.get("event") or "?"
-    name = body.get("fileName") or (Path(body["filePath"]).name if body.get("filePath") else None)
+    # Muxarr's fileName is a display name ("Show S01E02"); the file's real name is in filePath.
+    path = body.get("filePath") or path_in(body.get("error"))
+    name = Path(path).name if path else body.get("fileName")
     if name and "/" in name:
         name = Path(name).name
     if event == "Test":
@@ -111,9 +134,17 @@ async def failures(limit: int = 500) -> list[dict]:
         "AND e.event='Failed' ORDER BY e.id DESC LIMIT ?", (limit,))
     out = []
     for r in rows:
+        real = Path(r.get("file_path") or path_in(r.get("error")) or r["file_name"] or "").name
+        if real and real != r["file_name"] and await db.fetchone(
+                "SELECT 1 FROM muxarr_event WHERE file_name=? AND event='Completed' AND id > ?", (real, r["id"])):
+            continue                                   # went through fine later, recorded under the real name
+        if not r["item_id"]:
+            r = {**r, "item_id": await _item_for(r)}
+            if r["item_id"]:
+                await db.execute("UPDATE muxarr_event SET item_id=? WHERE id=?", (r["item_id"], r["id"]))
         item = await db.fetchone("SELECT i.id, i.title, i.year, i.kind, i.season, i.episode, p.title AS show_title "
                                  "FROM item i LEFT JOIN item p ON p.id=i.parent_id WHERE i.id=?", (r["item_id"],)) if r["item_id"] else None
-        out.append({**r, "item": item})
+        out.append({**r, "item": item, "real_name": real})
     return out
 
 

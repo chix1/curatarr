@@ -226,7 +226,7 @@ function SubtitleProblems() {
 }
 
 
-type Damaged = { file_name: string; item_id: number | null; poster_id: number | null; name: string; path: string | null; error: string | null
+type Damaged = { file_name: string; real_name: string; item_id: number | null; poster_id: number | null; name: string; path: string | null; error: string | null
   status: 'damaged' | 'grabbed' | 'no_release' | 'failed' | 'replaced'; release: string | null; note: string | null; updated_at: string | null }
 
 const DAMAGED_STATUS: Record<Damaged['status'], { label: string; tone: string }> = {
@@ -269,7 +269,7 @@ function DamagedFiles() {
             {r.poster_id ? <img src={imageUrl(r.poster_id, 80)} alt="" loading="lazy" className="h-12 w-8 rounded bg-zinc-800 object-cover" /> : <span className="h-12 w-8 rounded bg-zinc-800" />}
             <div className="min-w-0 flex-1">
               {r.item_id ? <Link to={`/item/${r.item_id}`} className="text-sm font-medium hover:text-amber-400">{r.name}</Link> : <span className="text-sm font-medium">{r.name}</span>}
-              <div className="truncate font-mono text-[11px] text-zinc-500">{r.file_name}</div>
+              <div className="truncate font-mono text-[11px] text-zinc-500">{r.real_name}</div>
               <div className="text-xs text-zinc-400">
                 {r.status === 'grabbed' ? <>Downloading <span className="text-zinc-300">{r.release}</span>{r.note ? ` · ${r.note}` : ''}</>
                   : r.note && r.status !== 'replaced' ? r.note : r.error}
@@ -282,6 +282,11 @@ function DamagedFiles() {
             )}
             {r.item_id && r.status !== 'replaced' && (
               <Link to={`/item/${r.item_id}?tab=replace`} className="shrink-0 rounded-lg border border-zinc-700 px-2.5 py-1 text-xs hover:border-zinc-500" title="Pick a release yourself">Pick…</Link>
+            )}
+            {!r.item_id && (
+              <span className="shrink-0 text-xs text-amber-300" title="Curatarr can only ask Radarr/Sonarr about titles it knows. Run a library sync, or check that this library is included under Settings → Plex libraries.">
+                Not found in the library
+              </span>
             )}
             {r.status !== 'grabbed' && (
               <button onClick={() => dismiss.mutate(r.file_name)} title={r.status === 'replaced' ? 'Remove from the list' : "Not damaged after all: remove it from this list"}
