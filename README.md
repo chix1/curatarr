@@ -104,7 +104,8 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
 - [x] **Clean & sync on its own** (automation): built to run over thousands of files so that only the truly
   doubtful ones reach you. Timing has no fixed limit in seconds; a move is made only when the evidence is clear:
   a trusted subtitle of the file (embedded, Bazarr 100 % or one you marked), two independent signals that agree
-  (another subtitle, the film's audio from ffsubsync's voice detection, cached once per file in /config), or very
+  (another subtitle, or about 25 minutes of the film's audio from ffsubsync's voice detection, read only when it
+  can change the outcome and cached once per file in /config), or very
   clear audio alone. Every signal is measured the same way (where it fits best, how clearly that stands out, and
   whether another place fits almost as well), and ffsubsync's result is measured again before it counts. Signals
   that disagree go to you; when nothing is clear, nothing changes. Text changes are judged by kind: removing

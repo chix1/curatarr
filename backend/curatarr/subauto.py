@@ -32,19 +32,27 @@ CUE = re.compile(r"[\[\(♪#*]|^\s*-?\s*[A-ZÅÄÖ][A-ZÅÄÖ0-9 .'\-]{1,30}:")
 
 
 class _Quiet:
-    """Passes a batch job to propose() without each subtitle resetting the batch's progress."""
+    """Passes a batch job to propose(): the batch keeps its own progress, and the job's message shows
+    which file and which step it is on, so a slow step is visible."""
     def __init__(self, job: jobs.Job):
         self._job = job
         self.id = job.id
+        self.where = ""
+
+    @property
+    def stop_requested(self):
+        return self._job.stop_requested
 
     async def set_total(self, *_a, **_k):
         pass
 
-    async def advance(self, *_a, **_k):
-        pass
+    async def advance(self, *_a, message=None, **_k):
+        if message:
+            await self.message(message)
+        await self._job.checkpoint()
 
-    async def message(self, *_a, **_k):
-        pass
+    async def message(self, text):
+        await self._job.message(f"{self.where} – {text}" if self.where else text)
 
     async def checkpoint(self):
         await self._job.checkpoint()
@@ -163,7 +171,7 @@ async def postcheck(fix_id: int) -> str | None:
     if not sync.get("applied"):
         return None
     sub = await db.fetchone("SELECT * FROM subtitle WHERE id=?", (fx["subtitle_id"],))
-    signals, _ = await subfix._signals(sub, saved)
+    signals, _ = await subfix._signals(sub, saved)    # the audio, if needed, is cached by now
     lead = next((s for s in signals if s["name"] == (sync.get("basis") or [None])[0]), None)
     if lead is None:
         return None                                             # the reference is gone: nothing to check against
@@ -217,6 +225,7 @@ async def run(job: jobs.Job, dry: bool = False, limit: int | None = None) -> str
     for k, s in enumerate(todo, 1):
         await job.checkpoint()
         name = s["ref"]
+        quiet.where = f"{k}/{len(todo)} {name}"
         try:
             before = len(subfix._cues(Path((await subfix._source(s))[0])))
             await subfix.propose(quiet, s["id"])

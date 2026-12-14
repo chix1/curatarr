@@ -59,18 +59,44 @@ def _cache() -> Path:
     return p
 
 
-async def audio_speech(media_file: dict, video: Path) -> np.ndarray | None:
-    """ffsubsync's voice-activity timeline of the video, computed once per version of the file.
-    ffsubsync saves it next to the video it reads, so it reads a link to the video in the cache."""
+AUDIO_START_S = 300            # skip the opening (logos, music)
+AUDIO_LENGTH_S = 1500          # 25 minutes of audio is plenty for one offset, and fast to read
+AUDIO_TIMEOUT_S = 900
+
+
+def crop(cues: list, start: float, end: float) -> list:
+    """The lines inside the stretch of audio that was read."""
+    return [c for c in cues if c[0] >= start and c[1] <= end]
+
+
+async def _duration(video: Path) -> float | None:
+    from .subfix import _run
+    code, out = await _run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(video)], timeout=60)
+    try:
+        return float(out.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return None
+
+
+async def audio_speech(media_file: dict, video: Path, job=None) -> tuple[np.ndarray, tuple[float, float], Path] | str:
+    """ffsubsync's voice-activity timeline for part of the video: about 25 minutes after the opening,
+    read with a seek so only that part of the file is read. Computed once per version of the file and
+    kept in /config/cache/vad (ffsubsync saves it next to what it reads, so it reads a link to the video
+    there). Returns (timeline in film time, (start, end), npz for ffsubsync), or why it couldn't."""
     try:
         st = video.stat()
     except OSError:
-        return None
+        return "video file not reachable"
     key = f"{media_file['id']}-{st.st_size}-{int(st.st_mtime)}"
-    out = _cache() / f"{key}.npz"
+    out, fail = _cache() / f"{key}.npz", _cache() / f"{key}.fail"
+    if fail.exists():
+        return f"audio couldn't be read before ({fail.read_text()[:120]})"
     if not out.exists():
-        for old in _cache().glob(f"{media_file['id']}-*.npz"):
+        for old in list(_cache().glob(f"{media_file['id']}-*.npz")) + list(_cache().glob(f"{media_file['id']}-*.fail")):
             old.unlink(missing_ok=True)
+        dur = await _duration(video) or 0
+        start = min(AUDIO_START_S, dur * 0.1)
+        length = max(60.0, min(AUDIO_LENGTH_S, dur - start - 30)) if dur else AUDIO_LENGTH_S
         work = _cache() / f"{key}.work"
         work.mkdir(exist_ok=True)
         link = work / f"video{video.suffix}"
@@ -78,23 +104,29 @@ async def audio_speech(media_file: dict, video: Path) -> np.ndarray | None:
         os.symlink(video, link)
         try:
             from .subfix import _run
-            code, log = await _run(["ffsubsync", str(link), "--serialize-speech"], cwd=work, timeout=1800)
+            code, log = await _run(["ffsubsync", str(link), "--serialize-speech", "--start-seconds", str(int(start)),
+                                    "--max-duration-seconds", str(int(length))], cwd=work, timeout=AUDIO_TIMEOUT_S, job=job)
             made = work / "video.npz"
             if code != 0 or not made.exists():
-                return None
-            made.replace(out)
+                fail.write_text("timed out" if code == 124 else (log.strip().splitlines() or ["ffsubsync failed"])[-1])
+                return f"audio couldn't be read ({fail.read_text()[:120]})"
+            part = np.load(made)["speech"].astype(np.float32)
+            if part.max(initial=0) > 1:
+                part = part / part.max()
+            # ffsubsync's array starts at the seek point; put it back in film time.
+            full = np.concatenate([np.zeros(int(start * RATE), np.float32), part])
+            np.savez_compressed(out, speech=full, window=np.array([start, start + len(part) / RATE]))
         finally:
             for f in work.iterdir():
                 f.unlink(missing_ok=True)
             work.rmdir()
     try:
-        a = np.load(out)["speech"].astype(np.float32)
-    except Exception:  # noqa: BLE001 - a broken cache file: make it again next time
+        z = np.load(out)
+        speech, window = z["speech"].astype(np.float32), tuple(float(x) for x in z["window"])
+    except Exception:  # noqa: BLE001 - a broken or old cache file: make it again next time
         out.unlink(missing_ok=True)
-        return None
-    if a.max(initial=0) > 1:
-        a = a / a.max()
-    return a
+        return "audio cache was broken; will be read again next time"
+    return speech, window, out
 
 
 # ---------------------------------------------------------------- measuring

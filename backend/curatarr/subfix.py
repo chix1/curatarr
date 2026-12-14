@@ -171,14 +171,24 @@ async def install_subcleaner() -> dict:
     return tools()["subcleaner"]
 
 
-async def _run(args: list[str], cwd: Path | None = None, timeout: int = 600) -> tuple[int, str]:
-    proc = await asyncio.create_subprocess_exec(*args, cwd=str(cwd) if cwd else None,
+async def _run(args: list[str], cwd: Path | None = None, timeout: int = 600, job=None) -> tuple[int, str]:
+    """Run a tool. With a job, Stop takes effect within a couple of seconds, even mid-tool."""
+    proc = await asyncio.create_subprocess_exec(*args, cwd=str(cwd) if cwd else None, stdin=asyncio.subprocess.DEVNULL,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-    try:
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except asyncio.TimeoutError:
-        proc.kill()
-        return 124, "timed out"
+    task = asyncio.ensure_future(proc.communicate())
+    loop = asyncio.get_running_loop()
+    end = loop.time() + timeout
+    while not task.done():
+        await asyncio.wait({task}, timeout=2)
+        if task.done():
+            break
+        if loop.time() > end or (job is not None and getattr(job, "stop_requested", False)):
+            proc.kill()
+            await asyncio.wait({task}, timeout=10)
+            if job is not None and getattr(job, "stop_requested", False):
+                await job.checkpoint()          # raises Stopped
+            return 124, "timed out"
+    out, _ = task.result()
     return proc.returncode, (out or b"").decode(errors="replace")
 
 
@@ -319,7 +329,7 @@ def _full_score(v) -> bool:
         return False
 
 
-async def _signals(sub: dict, cues: list) -> tuple[list[dict], dict]:
+async def _signals(sub: dict, cues: list, job=None) -> tuple[list[dict], dict]:
     """Every timing signal for this subtitle: the file's other subtitles (trusted or not) and,
     when no trusted subtitle gives a clear answer, the audio. Returns (signals, video info)."""
     from . import syncsignal
@@ -356,14 +366,23 @@ async def _signals(sub: dict, cues: list) -> tuple[list[dict], dict]:
             continue
         signals.append({"name": name, "kind": "subtitle", "trusted": trusted, "path": path, "ref_id": r["id"],
                         "m": await syncsignal.measure_async(ref, cues)})
-    clear_trusted = any(s["trusted"] and syncsignal.confident(s["m"], "subtitle") for s in signals)
+    clear = [s for s in signals if syncsignal.confident(s["m"], "subtitle")]
+    clear_trusted = any(s["trusted"] for s in clear)
+    # The audio costs reading part of the video, so only when it can change the outcome: no trusted
+    # reference is clear, and no clear subtitle already says this one is in sync (then nothing changes).
+    in_sync = any(abs(s["m"]["offset"]) < syncsignal.IN_SYNC_S and s["m"]["scale"] == 1.0 for s in clear)
     cfg = await db.get_setting("subtitle_autofix") or {}
-    if not clear_trusted and cfg.get("use_audio", True) and local and Path(local).exists():
-        speech = await syncsignal.audio_speech(f, Path(local))
-        if speech is not None:
-            signals.append({"name": "audio", "kind": "audio", "trusted": False,
-                            "path": next(syncsignal._cache().glob(f"{f['id']}-*.npz"), None), "ref_id": None,
-                            "m": await syncsignal.measure_async(speech, cues)})
+    if not clear_trusted and not in_sync and cfg.get("use_audio", True) and local and Path(local).exists():
+        if job is not None:
+            await job.message("reading part of the audio (once per film)")
+        got = await syncsignal.audio_speech(f, Path(local), job=job)
+        if isinstance(got, str):
+            signals.append({"name": "audio", "kind": "audio", "trusted": False, "path": None, "ref_id": None,
+                            "m": {"usable": False, "why": got}})
+        else:
+            speech, window, npz = got
+            signals.append({"name": "audio", "kind": "audio", "trusted": False, "path": npz, "ref_id": None,
+                            "m": await syncsignal.measure_async(speech, syncsignal.crop(cues, *window))})
     return signals, {"local": local}
 
 
@@ -420,7 +439,7 @@ async def propose(job: jobs.Job, sub_id: int) -> str:
         nxt = work / f"step{n}.{lang}.srt"
         shutil.copy(current, nxt)
         before = _cues(current)
-        code, out = await _run(args_for(nxt), cwd=work)
+        code, out = await _run(args_for(nxt), cwd=work, job=job)
         if code != 0 or not nxt.exists():
             steps.append({"tool": tool, "what": what, "error": out[-400:]})
             return
@@ -444,7 +463,8 @@ async def propose(job: jobs.Job, sub_id: int) -> str:
     await step(3, "cleanit", "Hearing-impaired cues", lambda f: ["cleanit", "-l", lang, "-t", "no-sdh", str(f)])
     await job.advance(1, message="ffsubsync")
     from . import syncsignal
-    signals, _ = await _signals(sub, _cues(current))
+    await job.message("measuring the timing")
+    signals, _ = await _signals(sub, _cues(current), job=job)
     dec = syncsignal.decide(signals)
     ref_sig = dec["target"]
     sync = {"tool": "ffsubsync", "what": "Timing", "signals": [syncsignal.describe(x) for x in signals],
@@ -459,15 +479,19 @@ async def propose(job: jobs.Job, sub_id: int) -> str:
                      "reference": other["name"] if other else sync["reference"]})
     elif dec["verdict"] == "shift" and ref_sig and ref_sig.get("path"):
         out_file = work / f"step4.{lang}.srt"
+        await job.message("ffsubsync")
         code, out = await _run(["ffsubsync", str(ref_sig["path"]), "-i", str(current), "-o", str(out_file),
-                                "--max-offset-seconds", str(syncsignal.WINDOW_S)], cwd=work, timeout=1800)
+                                "--max-offset-seconds", str(syncsignal.WINDOW_S)], cwd=work, timeout=900, job=job)
         if code != 0 or not out_file.exists():
             sync["error"] = out[-400:]
         else:
             # Check the result instead of trusting the tool: it must now fit the reference where it should.
-            ref_tl = (syncsignal.timeline(_cues(Path(ref_sig["path"]))) if ref_sig["kind"] == "subtitle"
-                      else np.load(ref_sig["path"])["speech"].astype(np.float32))
-            after = await syncsignal.measure_async(ref_tl, _cues(out_file))
+            if ref_sig["kind"] == "subtitle":
+                after = await syncsignal.measure_async(syncsignal.timeline(_cues(Path(ref_sig["path"]))), _cues(out_file))
+            else:
+                z = np.load(ref_sig["path"])
+                after = await syncsignal.measure_async(z["speech"].astype(np.float32),
+                                                       syncsignal.crop(_cues(out_file), *(float(x) for x in z["window"])))
             sync["check"] = {k: after.get(k) for k in ("offset", "scale", "fit", "prominence")}
             if after.get("usable") and abs(after["offset"]) < syncsignal.IN_SYNC_S and after["scale"] == 1.0:
                 sync.update({"applied": True, "changed": len(_cues(out_file))})
@@ -489,7 +513,7 @@ async def propose(job: jobs.Job, sub_id: int) -> str:
     else:
         out_file = work / f"step5.{lang}.srt"
         code, out = await _run([str(alass_path()), str(ref_sig["path"]), str(current), str(out_file),
-                                "--encoding-ref", "utf-8", "--encoding-inc", "utf-8"], cwd=work, timeout=900)
+                                "--encoding-ref", "utf-8", "--encoding-inc", "utf-8"], cwd=work, timeout=900, job=job)
         if code != 0 or not out_file.exists():
             split["error"] = out[-400:]
         else:
