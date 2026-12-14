@@ -15,3 +15,5 @@ services:
       # Your media library. Add a path mapping under Settings → Library
       # from the path Plex uses to /media (for example /data/media → /media).
       - /mnt/user/data/media:/media      # read/write: fixes are written into files on request
+      # Optional: Muxarr's appdata, read-only, to show its log of failed files under Fixes
+      # - /mnt/user/appdata/muxarr:/muxarr:ro

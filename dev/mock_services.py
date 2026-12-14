@@ -496,7 +496,9 @@ def sonarr_series():
 
 
 muxarr = FastAPI()
-MUX = {"conversions": [{"id": 1, "name": "Arrival", "state": "Completed", "progress": 100, "sizeDifference": 0,
+MUX = {"conversions": [{"id": 2, "name": "Dune", "state": "Failed", "progress": 40, "sizeDifference": 0,
+                         "filePath": "/media/movies/Dune (2021)/Dune (2021).mkv"},
+                        {"id": 1, "name": "Arrival", "state": "Completed", "progress": 100, "sizeDifference": 0,
                          "filePath": "/media/movies/Arrival (2016)/Arrival (2016).mkv"}]}
 
 

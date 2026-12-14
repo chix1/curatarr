@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { useMutation, useQuery } from '@tanstack/react-query'
-import { Link2, Palette, ScanLine } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Captions, Link2, Palette, ScanLine } from 'lucide-react'
 import clsx from 'clsx'
 import { api, imageUrl } from '../lib/api'
 
@@ -82,6 +82,102 @@ export default function Fixes() {
           {data && count > data.items.length && <p className="pt-3 text-xs text-zinc-500">Showing {data.items.length} of {count}.</p>}
         </div>
       </section>
+      <SubtitleProblems />
     </div>
+  )
+}
+
+type SubRow = { id: number | null; poster_id: number | null; name: string; detail: string; file?: string; languages?: string[]
+  subtitle_id?: number; score?: number; at?: string }
+type SubOverview = { counts: Record<string, number>; items: SubRow[]; total: number }
+
+const SUB_KINDS: { id: string; label: string; hint: string; tone: string }[] = [
+  { id: 'muxarr_failed', label: 'Muxarr failed', hint: "Files Muxarr couldn't process. Its error line comes with Muxarr's Webhook notification; the full log shows when Muxarr's appdata is mounted at /muxarr.", tone: 'bg-red-500' },
+  { id: 'missing', label: 'Language missing', hint: 'No subtitle at all in a language you keep. Bazarr can search; an approved English one can be translated.', tone: 'bg-red-500' },
+  { id: 'poor', label: 'Poor subtitle', hint: 'The best subtitle of a language scores below 75 and none is approved. Try Clean & sync, or a Bazarr search for a better one.', tone: 'bg-orange-500' },
+  { id: 'unreadable', label: "Couldn't be read", hint: 'Subtitle files or tracks Curatarr could not read.', tone: 'bg-orange-500' },
+  { id: 'proposals', label: 'Proposals to review', hint: "Clean & sync results the automation didn't save on its own, with the reason, and translations waiting for you.", tone: 'bg-amber-500' },
+  { id: 'extras', label: 'Extra files', hint: 'External files besides the one that stays per language. Most are removed automatically; the rest wait for an approval.', tone: 'bg-zinc-500' },
+  { id: 'embedded', label: 'Embedded to remove', hint: 'Embedded tracks replaced by an approved external file, or waiting for the hard link to go.', tone: 'bg-zinc-500' },
+]
+
+/** What the automations couldn't sort out on their own, with the step that helps. */
+function SubtitleProblems() {
+  const qc = useQueryClient()
+  const [kind, setKind] = useState('muxarr_failed')
+  const { data } = useQuery({ queryKey: ['items', 'fixes', 'subtitles', kind], queryFn: () => api<SubOverview>(`/fixes/subtitles?kind=${kind}`) })
+  const [log, setLog] = useState<string | null>(null)
+  const logQ = useQuery({ queryKey: ['muxarr-log', log], enabled: !!log,
+    queryFn: () => api<{ available: boolean; found?: boolean; hint?: string; error?: string; state?: string; lines: { at: string; error: boolean; text: string }[] }>(`/muxarr/log?file=${encodeURIComponent(log!)}`) })
+  const [done, setDone] = useState<Record<string, string>>({})
+  const act = useMutation({
+    mutationFn: ({ url, json }: { key: string; url: string; json?: unknown }) => api<{ message?: string; job_id?: number }>(url, { method: 'POST', json: json ?? {} }),
+    onSuccess: (res, v) => { setDone((d) => ({ ...d, [v.key]: res?.message ?? 'Started' })); qc.invalidateQueries({ queryKey: ['items', 'fixes', 'subtitles'] }) },
+    onError: (e, v) => setDone((d) => ({ ...d, [v.key]: (e as Error).message })),
+  })
+  const current = SUB_KINDS.find((k) => k.id === kind)!
+  const button = (key: string, label: string, url: string, json?: unknown) => (
+    done[key] ? <span className="max-w-[14rem] truncate text-xs text-zinc-400" title={done[key]}>{done[key]}</span>
+      : <button onClick={() => act.mutate({ key, url, json })} disabled={act.isPending}
+        className="rounded-lg border border-zinc-700 px-2.5 py-1 text-xs hover:border-amber-500/60">{label}</button>
+  )
+  return (
+    <section className="mt-6 rounded-xl border border-zinc-800 bg-zinc-900/40 p-4">
+      <div className="flex items-center gap-2 text-lg font-semibold"><Captions size={18} className="text-amber-400" />Subtitles and tracks</div>
+      <p className="mt-1 max-w-3xl text-sm text-zinc-400">What the automations couldn't sort out on their own. Each row has the step that helps.</p>
+      <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
+        {SUB_KINDS.map((k) => (
+          <button key={k.id} onClick={() => { setKind(k.id); setLog(null) }} className={clsx('rounded-xl border p-3 text-left transition',
+            kind === k.id ? 'border-amber-500/60 bg-amber-500/10' : 'border-zinc-800 bg-zinc-900/50 hover:border-zinc-600')}>
+            <div className="flex items-center gap-2 text-2xl font-semibold tabular-nums"><span className={clsx('h-2 w-2 rounded-full', k.tone)} />{data?.counts[k.id] ?? '…'}</div>
+            <div className="mt-1 text-xs text-zinc-400">{k.label}</div>
+          </button>
+        ))}
+      </div>
+      <p className="mt-4 text-sm text-zinc-500">{current.hint}</p>
+      <div className="mt-3 divide-y divide-zinc-800/70">
+        {data?.items.map((r, i) => (
+          <div key={`${r.id}-${r.file}-${i}`} className="py-2.5">
+            <div className="flex items-center gap-3">
+              {r.poster_id ? <img src={imageUrl(r.poster_id, 80)} alt="" loading="lazy" className="h-12 w-8 rounded object-cover bg-zinc-800" /> : <span className="h-12 w-8 rounded bg-zinc-800" />}
+              <div className="min-w-0 flex-1">
+                {r.id ? <Link to={`/item/${r.id}?tab=subtitles`} className="text-sm font-medium hover:text-amber-400">{r.name}</Link> : <span className="text-sm font-medium">{r.name}</span>}
+                {r.file && <div className="truncate font-mono text-[11px] text-zinc-500">{r.file}</div>}
+                <div className={clsx('text-xs', kind === 'muxarr_failed' ? 'text-red-300' : 'text-zinc-400')}>{r.detail}</div>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                {kind === 'muxarr_failed' && r.file && (
+                  <button onClick={() => setLog(log === r.file ? null : r.file!)} className="rounded-lg border border-zinc-700 px-2.5 py-1 text-xs hover:border-zinc-500">
+                    {log === r.file ? 'Hide log' : "Muxarr's log"}
+                  </button>
+                )}
+                {kind === 'muxarr_failed' && r.id && button(`mux-${r.id}`, 'Run Muxarr again', `/items/${r.id}/muxarr`)}
+                {kind === 'missing' && r.id && r.languages?.map((l) => button(`bz-${r.id}-${l}`, `Search ${l.toUpperCase()} in Bazarr`, `/items/${r.id}/bazarr/search`, { language: l }))}
+                {kind === 'poor' && r.subtitle_id && button(`fix-${r.subtitle_id}`, 'Clean & sync', `/subtitles/${r.subtitle_id}/fix`)}
+                {kind === 'poor' && r.id && r.languages?.map((l) => button(`bz-${r.id}-${l}`, `Search ${l.toUpperCase()} in Bazarr`, `/items/${r.id}/bazarr/search`, { language: l }))}
+                {['proposals', 'extras', 'embedded', 'unreadable'].includes(kind) && r.id && (
+                  <Link to={`/item/${r.id}?tab=subtitles`} className="rounded-lg border border-zinc-700 px-2.5 py-1 text-xs hover:border-zinc-500">Open</Link>
+                )}
+              </div>
+            </div>
+            {kind === 'muxarr_failed' && log === r.file && (
+              <div className="ml-11 mt-2 max-h-80 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed">
+                {!logQ.data ? <span className="text-zinc-500">Reading…</span>
+                  : !logQ.data.available ? <span className="text-zinc-400">{logQ.data.hint}</span>
+                  : logQ.data.error ? <span className="text-red-300">{logQ.data.error}</span>
+                  : !logQ.data.found ? <span className="text-zinc-400">Muxarr has no conversion of this file in its database.</span>
+                  : logQ.data.lines.map((l, k) => (
+                    <div key={k} className={clsx('whitespace-pre-wrap', l.error ? 'text-red-300' : 'text-zinc-400')}>
+                      <span className="text-zinc-600">{l.at?.slice(11, 19)} {l.error ? 'ERR' : 'INF'} </span>{l.text}
+                    </div>
+                  ))}
+              </div>
+            )}
+          </div>
+        ))}
+        {data && data.items.length === 0 && <p className="py-4 text-sm text-zinc-500">Nothing here.</p>}
+        {data && data.total > data.items.length && <p className="pt-3 text-xs text-zinc-500">Showing {data.items.length} of {data.total}.</p>}
+      </div>
+    </section>
   )
 }

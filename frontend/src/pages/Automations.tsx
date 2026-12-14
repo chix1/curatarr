@@ -51,12 +51,19 @@ function Row({ a, type, types, startEditing }: { a: Automation; type?: JobType; 
         className={clsx('relative h-5 w-9 shrink-0 rounded-full transition', a.enabled ? 'bg-amber-500' : 'bg-zinc-700')}>
         <span className={clsx('absolute top-0.5 h-4 w-4 rounded-full bg-white transition', a.enabled ? 'left-4.5' : 'left-0.5')} />
       </button>
-      <div className="min-w-0 flex-1">
+      <div className="group relative min-w-0 flex-1">
         <div className="flex items-center gap-2 font-medium">
           {a.name}
           {type?.touches_disks && <span title="Reads or writes files on disk" className="text-zinc-500"><HardDrive size={14} /></span>}
         </div>
         <div className="text-xs text-zinc-500">{type?.description}</div>
+        {type?.details && (
+          <div className="pointer-events-none invisible absolute left-0 top-full z-30 mt-2 w-[32rem] max-w-[80vw] rounded-lg border border-zinc-700 bg-zinc-950 p-3 text-xs leading-relaxed text-zinc-300 opacity-0 shadow-2xl transition group-hover:visible group-hover:opacity-100">
+            {type.details.split(' Talks to: ').map((part, i) => i === 0
+              ? <p key={i}>{part}</p>
+              : <p key={i} className="mt-2 text-zinc-400"><span className="font-semibold text-zinc-200">Talks to:</span> {part}</p>)}
+          </div>
+        )}
       </div>
       <div className="w-44 text-right text-xs">
         <div className="text-zinc-300">{describe(a.schedule)}</div>

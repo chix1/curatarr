@@ -140,3 +140,17 @@ async def refresh_all(job: jobs.Job, only_missing=False):
         f"; {len(rows) - len(filled)} not analysed by Plex yet" if len(filled) < len(rows) else "")
     await job.log("plex", msg, level="success")
     return msg
+
+
+async def resync_all(job: jobs.Job):
+    """Take Plex's media info for every file as the truth, replacing what Curatarr stored (even what it
+    read from the files itself), then bring the subtitle lists up to date. No disk access for the
+    video files; external subtitle files that changed are read again."""
+    from . import subtitles
+    rows = await db.fetchall("SELECT * FROM media_file")
+    await job.set_total(len({r["item_id"] for r in rows}))
+    await job.log("plex", f"Taking media info for {len(rows)} files from Plex (replacing what was stored)")
+    filled = await fill(rows, job, fresh=True)
+    await job.log("plex", f"Plex had media info for {len(filled)} of {len(rows)} files; updating subtitle lists")
+    sub = await subtitles.analyse(job, mode="pending")
+    return f"Synced {len(filled)} of {len(rows)} files with Plex. {sub}"

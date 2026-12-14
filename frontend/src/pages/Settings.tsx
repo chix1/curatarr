@@ -299,9 +299,9 @@ function AutofixLimits() {
 }
 
 function Webhooks() {
-  const hooks = [['Radarr', 'radarr'], ['Sonarr', 'sonarr'], ['qbit_manage', 'qbit-manage']]
+  const hooks = [['Radarr', 'radarr'], ['Sonarr', 'sonarr'], ['qbit_manage', 'qbit-manage'], ['Muxarr', 'muxarr']]
   return (
-    <Section title="Webhooks" hint="Radarr/Sonarr: Settings → Connect → + → Webhook (POST). qbit_manage: add the URL under webhooks → function (e.g. rem_unregistered, tag_nohardlinks, cleanup_dirs) or run_end.">
+    <Section title="Webhooks" hint="Radarr/Sonarr: Settings → Connect → + → Webhook (POST). qbit_manage: add the URL under webhooks → function (e.g. rem_unregistered, tag_nohardlinks, cleanup_dirs) or run_end. Muxarr: Settings → Notifications → Webhook, with Completed and Failed ticked; for its full log, mount Muxarr's appdata folder into Curatarr read-only at /muxarr.">
       <div className="space-y-2">
         {hooks.map(([label, kind]) => <CopyRow key={kind} label={label} value={`${location.origin}/api/webhooks/${kind}`} />)}
       </div>

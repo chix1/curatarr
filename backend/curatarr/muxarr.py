@@ -1,17 +1,180 @@
-"""Run Muxarr on one title and follow it to the end.
+"""Muxarr: run it on one title, follow it, and hear back from it.
 
 Muxarr has no "process this file" endpoint, but it accepts the same webhook Radarr and
 Sonarr send on import. Curatarr sends that for the chosen title, then follows the
 conversion through Muxarr's /api/conversions and, when it's done, reads the file again and
 asks Plex to analyze it.
+
+Muxarr can also notify Curatarr itself (Muxarr → Settings → Notifications → Webhook, pointing at
+/api/webhooks/muxarr): a finished file is read again right away, and a failure is recorded with
+Muxarr's error line. Muxarr's API has no log per conversion, so the full log (info and error
+lines) is read from a copy of Muxarr's own database when its appdata folder is mounted into
+Curatarr read-only (default /muxarr); Muxarr's file is never opened for writing.
 """
 import asyncio
+import os
+import shutil
+import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import db, events, jobs, library, scanner
 from .clients import ServiceError, client_for
 
 DONE_STATES = {"completed", "failed", "skipped", "cancelled", "canceled", "error"}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS muxarr_event (
+    id            INTEGER PRIMARY KEY,
+    at            TEXT NOT NULL,
+    event         TEXT NOT NULL,             -- Started | Completed | Failed | QueueFinished | Test
+    file_name     TEXT,
+    file_path     TEXT,
+    item_id       INTEGER,
+    error         TEXT,
+    via           TEXT NOT NULL              -- webhook | api
+);
+CREATE INDEX IF NOT EXISTS muxarr_event_file ON muxarr_event(file_name);
+"""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+async def _rows_for(name: str) -> list[dict]:
+    return [r for r in await db.fetchall("SELECT * FROM media_file WHERE plex_path LIKE ?", (f"%{name}",))
+            if Path(r["plex_path"]).name == name]
+
+
+async def _reread(job: jobs.Job | None, rows: list[dict]):
+    """Read changed files again (tracks and subtitle list) and have Plex analyze and refresh them."""
+    from . import fixes, subtitles
+    mappings = await db.get_setting("path_mappings")
+    for r in rows:
+        await scanner.probe_file(r, mappings, force=True, job_id=job.id if job else None)
+        await db.commit()
+        f = await db.fetchone("SELECT * FROM media_file WHERE id=?", (r["id"],))
+        await subtitles.inventory_file(f, mappings, force=True, job_id=job.id if job else None)
+        await db.commit()
+        if job:
+            await job.advance(message=Path(r["plex_path"]).name)
+    scanner.plex_stale.difference_update({r["item_id"] for r in rows})
+    await fixes.tell_plex({r["item_id"] for r in rows}, job.id if job else None)
+    for i in {r["item_id"] for r in rows}:
+        events.item_changed(i)
+
+
+async def record(event: str, name: str | None, path: str | None, error: str | None, via: str) -> int | None:
+    rows = await _rows_for(name) if name else []
+    item_id = rows[0]["item_id"] if rows else None
+    await db.execute("INSERT INTO muxarr_event (at, event, file_name, file_path, item_id, error, via) VALUES (?,?,?,?,?,?,?)",
+                     (_now(), event, name, path, item_id, error, via))
+    return item_id
+
+
+async def handle_webhook(body: dict) -> dict:
+    """Muxarr's own Webhook notification (see the module notes)."""
+    event = body.get("event") or "?"
+    name = body.get("fileName") or (Path(body["filePath"]).name if body.get("filePath") else None)
+    if name and "/" in name:
+        name = Path(name).name
+    if event == "Test":
+        await events.log("muxarr", "Test notification received from Muxarr", level="success")
+        return {"ok": True}
+    if event == "QueueFinished":
+        await events.log("muxarr", f"Muxarr: {body.get('body') or 'queue finished'}", level="info")
+        return {"ok": True}
+    item_id = await record(event, name, body.get("filePath"), body.get("error"), "webhook")
+    if event == "Failed":
+        await events.log("muxarr", f"Muxarr couldn't process {name}: {body.get('error') or 'no reason given'}",
+                         level="error", item_id=item_id)
+    elif event == "Completed":
+        rows = await _rows_for(name) if name else []
+        await events.log("muxarr", f"Muxarr finished {name} ({body.get('body') or ''}) – reading it again", level="success", item_id=item_id)
+        if rows:
+            async def run(job):
+                await job.set_total(len(rows))
+                await _reread(job, rows)
+                return f"Read {name} again and told Plex"
+            await jobs.start(f"muxarr-file:{rows[0]['id']}", f"Muxarr finished {name}", run, item_id=item_id, exclusive=False)
+    if item_id:
+        events.item_changed(item_id)
+    return {"ok": True}
+
+
+async def failures(limit: int = 500) -> list[dict]:
+    """Files whose latest Muxarr result is a failure."""
+    rows = await db.fetchall(
+        "SELECT e.* FROM muxarr_event e WHERE e.event IN ('Completed','Failed') AND e.id = "
+        "(SELECT max(id) FROM muxarr_event x WHERE x.file_name=e.file_name AND x.event IN ('Completed','Failed')) "
+        "AND e.event='Failed' ORDER BY e.id DESC LIMIT ?", (limit,))
+    out = []
+    for r in rows:
+        item = await db.fetchone("SELECT i.id, i.title, i.year, i.kind, i.season, i.episode, p.title AS show_title "
+                                 "FROM item i LEFT JOIN item p ON p.id=i.parent_id WHERE i.id=?", (r["item_id"],)) if r["item_id"] else None
+        out.append({**r, "item": item})
+    return out
+
+
+def _db_path() -> Path:
+    return Path(os.environ.get("MUXARR_DB", "/muxarr/muxarr.db"))
+
+
+_copy_cache: dict = {}
+
+
+def _db_copy() -> Path | None:
+    """A private copy of Muxarr's database (with its write-ahead log), refreshed when it changes."""
+    src = _db_path()
+    if not src.exists():
+        return None
+    wal = src.with_name(src.name + "-wal")
+    sig = (src.stat().st_mtime, src.stat().st_size, wal.stat().st_mtime if wal.exists() else 0)
+    from .db import CONFIG_DIR
+    dest_dir = CONFIG_DIR / "cache" / "muxarr"
+    dest = dest_dir / "muxarr.db"
+    if _copy_cache.get("sig") == sig and dest.exists():
+        return dest
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    for f in dest_dir.glob("muxarr.db*"):
+        f.unlink()
+    shutil.copy2(src, dest)
+    if wal.exists():
+        shutil.copy2(wal, dest.with_name("muxarr.db-wal"))
+    _copy_cache["sig"] = sig
+    return dest
+
+
+def _read_log(name: str) -> dict | None:
+    path = _db_copy()
+    if not path:
+        return None
+    con = sqlite3.connect(str(path))
+    try:
+        con.row_factory = sqlite3.Row
+        conv = con.execute(
+            "SELECT c.Id, c.Name, c.State, c.CreatedDate FROM MediaConversion c LEFT JOIN MediaFile f ON f.Id=c.MediaFileId "
+            "WHERE f.Path LIKE ? OR c.Name=? ORDER BY c.Id DESC LIMIT 1", (f"%/{name}", name)).fetchone()
+        if not conv:
+            return {"found": False, "lines": []}
+        lines = con.execute("SELECT Timestamp, Message, IsError FROM ConversionLogEntry WHERE MediaConversionId=? ORDER BY Id",
+                            (conv["Id"],)).fetchall()
+        return {"found": True, "state": conv["State"], "created": conv["CreatedDate"],
+                "lines": [{"at": r["Timestamp"], "error": bool(r["IsError"]), "text": r["Message"]} for r in lines]}
+    finally:
+        con.close()
+
+
+async def log_for(name: str) -> dict:
+    """Muxarr's own log of the latest conversion of this file, if its database is reachable."""
+    if not _db_path().exists():
+        return {"available": False, "hint": f"Mount Muxarr's appdata folder into Curatarr read-only at {_db_path().parent} to see its full log here."}
+    try:
+        res = await asyncio.to_thread(_read_log, name)
+    except sqlite3.Error as e:
+        return {"available": True, "found": False, "error": f"Couldn't read Muxarr's database: {e}", "lines": []}
+    return {"available": True, **(res or {"found": False, "lines": []})}
 
 
 async def _client():
@@ -128,7 +291,7 @@ async def pick_up_processed(job: jobs.Job):
         return "Muxarr isn't connected – nothing to do"
     client = await _client()
     last = int(await db.get_setting("muxarr_last_conversion") or 0)
-    newest, done, page = last, [], 1
+    newest, done, failed, page = last, [], [], 1
     while True:
         await job.checkpoint()
         data = await client.conversions(page=page)
@@ -140,12 +303,24 @@ async def pick_up_processed(job: jobs.Job):
             newest = max(newest, c.get("id") or 0)
             if (c.get("state") or "").lower() == "completed":
                 done.append(c)
+            elif (c.get("state") or "").lower() == "failed":
+                failed.append(c)
         if not items or page >= (data or {}).get("totalPages", 1):
             break
         page += 1
+    # Failures Muxarr didn't send a notification for: record them (the reason is in Muxarr's log)
+    for c in failed:
+        name = Path(c.get("filePath") or c.get("name") or "").name
+        # already recorded (by Muxarr's notification) since the file last went through fine?
+        if not await db.fetchone("SELECT 1 FROM muxarr_event WHERE file_name=? AND event='Failed' AND id > "
+                                 "coalesce((SELECT max(id) FROM muxarr_event WHERE file_name=? AND event='Completed'), 0)", (name, name)):
+            item_id = await record("Failed", name, c.get("filePath"), None, "api")
+            await job.log("muxarr", f"Muxarr couldn't process {name}", level="error", item_id=item_id)
+    for c in done:
+        await record("Completed", Path(c.get("filePath") or "").name, c.get("filePath"), None, "api")
     if not done:
         await db.set_setting("muxarr_last_conversion", newest)
-        return "No new Muxarr conversions"
+        return "No new Muxarr conversions" + (f"; {len(failed)} failed" if failed else "")
     by_name = {}
     for r in await db.fetchall("SELECT * FROM media_file"):
         by_name.setdefault(Path(r["plex_path"]).name, []).append(r)
@@ -153,20 +328,7 @@ async def pick_up_processed(job: jobs.Job):
     await job.set_total(len(rows))
     await job.log("muxarr", f"{len(done)} files processed by Muxarr{' (first run: whole history)' if not last else ''}; "
                   f"{len(rows)} found in the library – reading them again")
-    mappings = await db.get_setting("path_mappings")
-    from . import subtitles
-    for r in rows:
-        await scanner.probe_file(r, mappings, force=True, job_id=job.id)
-        await db.commit()
-        # Curatarr's own list of subtitle tracks, so removed tracks don't linger there either
-        f = await db.fetchone("SELECT * FROM media_file WHERE id=?", (r["id"],))
-        await subtitles.inventory_file(f, mappings, force=True, job_id=job.id)
-        await db.commit()
-        await job.advance(message=Path(r["plex_path"]).name)
-    # Whatever Plex showed before, these files changed: have Plex analyze them.
-    from . import fixes
-    scanner.plex_stale.difference_update({r["item_id"] for r in rows})
-    await fixes.tell_plex({r["item_id"] for r in rows}, job.id)
+    await _reread(job, rows)
     await db.set_setting("muxarr_last_conversion", newest)
     events.library_changed()
-    return f"Read {len(rows)} files changed by Muxarr and asked Plex to analyze and refresh them"
+    return f"Read {len(rows)} files changed by Muxarr and asked Plex to analyze and refresh them" + (f"; {len(failed)} failed" if failed else "")

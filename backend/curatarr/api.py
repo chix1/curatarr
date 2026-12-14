@@ -558,6 +558,25 @@ async def webhook_qbit_manage(body: dict | None = Body(None)):
     return {"job_id": await jobs.start("hardlinks", "Check hard links", scanner.recheck_hardlinks)}
 
 
+@router.post("/webhooks/muxarr")
+async def webhook_muxarr(body: dict | None = Body(None)):
+    """Muxarr → Settings → Notifications → Webhook: finished files are read again, failures recorded."""
+    from . import muxarr
+    return await muxarr.handle_webhook(body or {})
+
+
+@router.get("/muxarr/failures")
+async def muxarr_failures():
+    from . import muxarr
+    return {"failures": await muxarr.failures()}
+
+
+@router.get("/muxarr/log")
+async def muxarr_log(file: str):
+    from . import muxarr
+    return await muxarr.log_for(file)
+
+
 @router.post("/webhooks/{kind}")
 async def webhook(kind: str, body: dict = Body()):
     if kind not in ("radarr", "sonarr"):
@@ -686,6 +705,12 @@ async def post_match(item_id: int, body: dict = Body()):
 async def fixes_color(status: str | None = None):
     from . import fixes
     return await fixes.color_overview(status)
+
+
+@router.get("/fixes/subtitles")
+async def fixes_subtitles(kind: str | None = None):
+    from . import subproblems
+    return await subproblems.overview(kind)
 
 
 @router.post("/fixes/color/apply")

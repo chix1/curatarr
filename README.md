@@ -32,7 +32,10 @@ Or use `docker-compose.yml`. Open `http://<server>:8611` and:
 3. Adding Plex starts the first import and scan. After that, changes in Plex arrive live.
 
 Optional: in Radarr and Sonarr, add a Webhook under *Settings → Connect* pointing at the URLs shown in
-Curatarr's settings.
+Curatarr's settings. In Muxarr, add a Webhook under *Settings → Notifications* (Completed and Failed) pointing at
+`/api/webhooks/muxarr`: finished files are read again right away, and failures are listed under Fixes. Muxarr's API
+has no log per file; to see its full log in Curatarr, also mount Muxarr's appdata folder read-only at `/muxarr`
+(for example `-v /mnt/user/appdata/muxarr:/muxarr:ro`). Curatarr reads a copy of its database and never writes to it.
 
 ## How it works
 
@@ -101,6 +104,8 @@ Curatarr's settings.
   is external and not approved, once per version of the file. Saved only within set limits (share of lines changed
   and removed, timing moved only against an embedded subtitle, usual framerates); everything else is left as a
   proposal with the reason, listed on the Subtitles page
+- [x] **Subtitle problems under Fixes**: Muxarr failures (with its log), missing languages (Bazarr search),
+  poor subtitles (Clean & sync, Bazarr search), unreadable ones, proposals, extra files and embedded tracks to remove
 - [x] **Languages you don't keep**: Muxarr removes embedded subtitle and audio tracks by its own profile (queued
   nightly); afterwards Curatarr reads those files again (tracks and subtitles) and has Plex analyze and refresh them.
   External subtitle files in other languages are removed nightly (by the language code in the file name)
