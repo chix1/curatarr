@@ -22,7 +22,7 @@ from .scanner import find_sidecars, map_path
 TEXT_FORMATS = {"srt", "ass", "ssa", "vtt", "sub"}
 IMAGE_CODECS = {"pgs", "hdmv_pgs_subtitle", "vobsub", "dvd_subtitle", "dvb_subtitle", "dvdsub"}
 DICT_DIR = Path(os.environ.get("CURATARR_DICT_DIR", "/usr/share/curatarr/dict"))
-ANALYSER_VERSION = 7
+ANALYSER_VERSION = 8
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS subtitle (
@@ -120,19 +120,6 @@ OCR_TOKEN_RE = re.compile(r"\w*[|¦]\w*|\b[a-zåäö]+[0-9]+[a-zåäö]+\b|\b0[a
                           r"|(?<![\w'])l'(m|ll|d|ve|s)\b|(?<![\w'])lt('s)?\b|(?<![\w'])l(?=\s+[a-zåäö])(?![\w'])")
 WORD_RE = re.compile(r"[A-Za-zÅÄÖåäöÉéÜüÆæØø']+")
 SENTENCE_START_RE = re.compile(r"(^|[.!?♪-]\s+|^\s*-\s*)$")
-SWAPS = {"a": ("å", "ä"), "o": ("ö",), "A": ("Å", "Ä"), "O": ("Ö",)}
-
-
-def _variants(word: str, limit: int = 64) -> set[str]:
-    """Every way of putting å/ä/ö back on a word written with plain a/o."""
-    out = {""}
-    for ch in word:
-        opts = (ch,) + SWAPS.get(ch, ())
-        out = {p + o for p in out for o in opts}
-        if len(out) > limit:
-            return set()
-    out.discard(word)
-    return out
 
 
 def _decode(raw: bytes) -> tuple[str, str]:
@@ -184,8 +171,6 @@ def analyse_text(raw: bytes, fmt: str, language: str | None, video_duration: flo
     tokens_total = 0
     unknown = Counter()
     unknown_examples: list = []
-    no_aao_examples: list = []
-    letters = special = 0
     hits = {"sv": 0, "en": 0}
     dict_sv, dict_en = words("sv"), words("en")
     lang = (language or "").lower()[:2]
@@ -210,8 +195,6 @@ def analyse_text(raw: bytes, fmt: str, language: str | None, video_duration: flo
         prev_end = max(prev_end, end)
         if AD_RE.search(line):
             continue
-        if len(line) > 25:
-            _example(no_aao_examples, line, start)
         clean = HI_RE.sub(" ", line)
         for match in WORD_RE.finditer(clean):
             w = match.group(0).strip("'")
@@ -220,8 +203,6 @@ def analyse_text(raw: bytes, fmt: str, language: str | None, video_duration: flo
             before = clean[:match.start()]
             names_allowed = w[0].isupper() and not SENTENCE_START_RE.search(before)
             lw = w.lower()
-            letters += len(lw)
-            special += sum(lw.count(c) for c in "åäö")
             tokens_total += 1
             if dict_sv and lw in dict_sv:
                 hits["sv"] += 1
@@ -241,7 +222,6 @@ def analyse_text(raw: bytes, fmt: str, language: str | None, video_duration: flo
     known = sum(unknown.values())
     m["unknown_pct"] = round(100 * known / tokens_total, 1) if tokens_total and own is not None else None
     m["unknown_top"] = [w for w, _ in unknown.most_common(12)]
-    m["aao_pct"] = round(100 * special / letters, 2) if letters else None
     if dict_sv and dict_en and tokens_total >= 30:
         sv, en = hits["sv"] / tokens_total, hits["en"] / tokens_total
         m["lang_hits"] = {"sv": round(100 * sv), "en": round(100 * en)}
@@ -270,11 +250,6 @@ def analyse_text(raw: bytes, fmt: str, language: str | None, video_duration: flo
         score -= p; auto_penalty += p
         add("ads", n_ads, "medium", True, ads)
     wrong = any(i["code"] == "wrong_language" for i in issues)
-    if wrong:
-        pass
-    elif lang == "sv" and m["aao_pct"] is not None and tokens_total > 200 and m["aao_pct"] < 0.6:
-        score -= 45
-        add("no_aao", 1, "high", False, no_aao_examples, aao_pct=m["aao_pct"])
     if n_ocr:
         p = min(30, 600 * n_ocr / lines)
         score -= p
@@ -672,7 +647,7 @@ async def analyse(job: jobs.Job, *, mode: str = "pending", item_id: int | None =
 
 ISSUE_LABELS = {
     "wrong_language": "Wrong language", "encoding": "Broken characters", "ads": "Ads",
-    "no_aao": "Written without å/ä/ö", "aao": "å/ä/ö missing in words", "ocr": "OCR errors",
+    "ocr": "OCR errors",
     "missing_space": "Missing spaces", "unknown_words": "Unknown words", "timing": "Overlapping or broken times",
     "long_lines": "Lines on screen very long", "hi": "Hearing-impaired tags", "past_end": "Runs past the end of the video",
     "few_lines": "Very few lines",

@@ -97,9 +97,13 @@ async def run_for_item(job: jobs.Job, item_id: int):
     from . import fixes
     ids = [item_id] if item["kind"] != "show" else [r["id"] for r in await db.fetchall("SELECT id FROM item WHERE parent_id=?", (item_id,))]
     mappings = await db.get_setting("path_mappings")
+    from . import subtitles
     for i in ids:
         for f in await db.fetchall("SELECT * FROM media_file WHERE item_id=?", (i,)):
             await scanner.probe_file(f, mappings, force=True, job_id=job.id)
+            await db.commit()
+            f = await db.fetchone("SELECT * FROM media_file WHERE id=?", (f["id"],))
+            await subtitles.inventory_file(f, mappings, force=True, job_id=job.id)
     await db.commit()
     await fixes.tell_plex(set(ids), job.id)
     events.item_changed(item_id)
@@ -150,8 +154,13 @@ async def pick_up_processed(job: jobs.Job):
     await job.log("muxarr", f"{len(done)} files processed by Muxarr{' (first run: whole history)' if not last else ''}; "
                   f"{len(rows)} found in the library – reading them again")
     mappings = await db.get_setting("path_mappings")
+    from . import subtitles
     for r in rows:
         await scanner.probe_file(r, mappings, force=True, job_id=job.id)
+        await db.commit()
+        # Curatarr's own list of subtitle tracks, so removed tracks don't linger there either
+        f = await db.fetchone("SELECT * FROM media_file WHERE id=?", (r["id"],))
+        await subtitles.inventory_file(f, mappings, force=True, job_id=job.id)
         await db.commit()
         await job.advance(message=Path(r["plex_path"]).name)
     # Whatever Plex showed before, these files changed: have Plex analyze them.
@@ -160,4 +169,4 @@ async def pick_up_processed(job: jobs.Job):
     await fixes.tell_plex({r["item_id"] for r in rows}, job.id)
     await db.set_setting("muxarr_last_conversion", newest)
     events.library_changed()
-    return f"Read {len(rows)} files changed by Muxarr and asked Plex to analyze them"
+    return f"Read {len(rows)} files changed by Muxarr and asked Plex to analyze and refresh them"

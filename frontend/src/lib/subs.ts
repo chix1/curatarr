@@ -1,8 +1,8 @@
 export type SubIssue = {
   code: string; count: number; severity: 'high' | 'medium' | 'low' | 'info'; auto: boolean
   examples: { t: number | null; text: string; hl?: string[] }[]
-  words?: string[]; pct?: number; sure?: number; ambiguous?: number; detected?: string
-  fps?: string | null; last?: number; duration?: number; aao_pct?: number
+  words?: string[]; pct?: number; detected?: string
+  fps?: string | null; last?: number; duration?: number
 }
 export type SubTrack = {
   id: number; item_id: number; media_file_id: number; kind: 'external' | 'embedded'; ref: string
@@ -13,8 +13,9 @@ export type SubTrack = {
   default?: boolean; approved_at?: string | null; approved_changed?: boolean; episode_label?: string; episode_title?: string
   role?: 'winner' | 'duplicate' | 'sdh_copy' | 'forced' | 'alternative' | 'image' | 'unread' | 'unwanted'; slot?: string
   same_as_winner?: number | null
+  bazarr_score?: { score: string; embedded?: boolean; provider?: string | null; when?: string | null; action?: string } | null
   encoding?: string | null; analysed_at?: string | null
-  metrics: Record<string, unknown> & { cues?: number; words?: number; unknown_pct?: number | null; aao_pct?: number | null; last?: number }
+  metrics: Record<string, unknown> & { cues?: number; words?: number; unknown_pct?: number | null; last?: number }
   issues: SubIssue[]
 }
 export type SubListItem = Omit<SubTrack, 'title'> & {
@@ -28,7 +29,7 @@ export type SubOverview = {
   files_pending: number; dictionaries: Record<string, boolean>
 }
 
-export const ISSUE_ORDER = ['wrong_language', 'past_end', 'encoding', 'no_aao', 'aao', 'ocr', 'unknown_words', 'ads',
+export const ISSUE_ORDER = ['wrong_language', 'past_end', 'encoding', 'ocr', 'unknown_words', 'ads',
   'missing_space', 'timing', 'few_lines', 'long_lines', 'hi']
 
 export function issueText(i: SubIssue, labels: Record<string, string>): string {
@@ -37,8 +38,6 @@ export function issueText(i: SubIssue, labels: Record<string, string>): string {
     case 'wrong_language': return `${label}: looks like ${i.detected}`
     case 'past_end': return `${label}${i.fps ? ` · likely ${i.fps}` : ''}`
     case 'unknown_words': return `${label} ${i.pct}%`
-    case 'aao': return `${label} · ${i.sure} likely${i.ambiguous ? `, ${i.ambiguous} unclear` : ''} – check in context`
-    case 'no_aao': return label
     case 'hi': return `${label} · ${i.count} lines`
     default: return `${label} · ${i.count}`
   }

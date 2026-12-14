@@ -294,16 +294,17 @@ async def purge_trash() -> int:
     return len(rows)
 
 
-async def remove_all(job: jobs.Job) -> str:
-    """Every title: remove the files that are ready. Empties the trash of files older than the set number of days."""
+async def remove_all(job: jobs.Job, roles: set[str] | None = None) -> str:
+    """Every title: remove the files that are ready (only those roles, if given). Empties the trash of
+    files older than the set number of days."""
     ov = await overview()
-    todo = [t for t in ov["titles"] if t["ready"]]
+    todo = [t for t in ov["titles"] if any(f["ready"] and (roles is None or f["role"] in roles) for f in t["files"])]
     await job.set_total(len(todo))
     removed = 0
     for t in todo:
         await job.checkpoint()
         c = await candidates(t["id"])
-        ready = [e for e in c["external"] if e["ready"]]
+        ready = [e for e in c["external"] if e["ready"] and (roles is None or e["role"] in roles)]
         for e in ready:
             sub = await db.fetchone("SELECT * FROM subtitle WHERE id=?", (e["subtitle_id"],))
             if not sub:

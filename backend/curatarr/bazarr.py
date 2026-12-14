@@ -198,6 +198,29 @@ async def verify_locks(job=None) -> str:
     return f"Checked {len(rows)} Bazarr locks" + (f", {fixed} put back" if fixed else "")
 
 
+async def file_scores(item_id: int) -> dict[str, dict]:
+    """Bazarr's score for each subtitle file it downloaded for this movie or episode, by file name:
+    the newest download, upgrade or manual pick of that file in Bazarr's history."""
+    t = await _target(item_id)
+    client = await _client()
+    if t["kind"] == "movie":
+        history = await client.get("/api/movies/history", params={"radarrid": t["radarr_id"], "length": 200})
+    elif t["kind"] == "episode":
+        history = await client.get("/api/episodes/history", params={"episodeid": t["episode_id"], "length": 200})
+    else:
+        return {}
+    out: dict[str, dict] = {}
+    for h in ((history or {}).get("data", history) if isinstance(history, dict) else history or []):
+        path, score = h.get("subtitles_path"), h.get("score")
+        if not path or not score or h.get("action") not in (1, 3, 4, 6):   # downloaded, manual, upgraded, translated
+            continue
+        name = path.replace("\\", "/").rsplit("/", 1)[-1]
+        if name not in out:
+            out[name] = {"score": score, "provider": h.get("provider"), "when": h.get("timestamp") or h.get("parsed_timestamp"),
+                         "action": ACTIONS.get(h.get("action"), str(h.get("action")))}
+    return out
+
+
 async def _history_count(client, t) -> int:
     if t["kind"] == "movie":
         h = await client.get("/api/movies/history", params={"radarrid": t["radarr_id"], "length": 1})

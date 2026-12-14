@@ -951,8 +951,22 @@ async def subtitles_analyse(mode: str = "pending"):
 
 @router.get("/items/{item_id}/subtitles")
 async def item_subtitles(item_id: int):
-    from . import subtitles
-    return await subtitles.for_item(item_id)
+    from . import bazarr, subtitles
+    rows = await subtitles.for_item(item_id)
+    # Bazarr's own score: embedded tracks count as 100 %, external files by Bazarr's history.
+    scores: dict = {}
+    item = await db.fetchone("SELECT kind FROM item WHERE id=?", (item_id,))
+    if item and item["kind"] in ("movie", "episode"):
+        try:
+            scores = await asyncio.wait_for(bazarr.file_scores(item_id), timeout=8)
+        except Exception:  # noqa: BLE001 - no Bazarr, not in Bazarr, or slow: just no column values
+            scores = {}
+    for r in rows:
+        if r["kind"] == "embedded":
+            r["bazarr_score"] = {"score": "100%", "embedded": True}
+        else:
+            r["bazarr_score"] = scores.get(r["ref"])
+    return rows
 
 
 @router.post("/items/{item_id}/subtitles/analyse")
@@ -1148,15 +1162,6 @@ async def subtitle_trash_restore(trash_id: int):
         return await subclean.restore(trash_id)
     except LookupError as e:
         raise HTTPException(409, str(e)) from e
-
-
-@router.get("/subtitles/{sub_id}/tidy-compare")
-async def subtitle_tidy_compare(sub_id: int):
-    from . import subfix
-    try:
-        return await subfix.compare_tidy(sub_id)
-    except LookupError as e:
-        raise HTTPException(404, str(e)) from e
 
 
 @router.get("/items/{item_id}/subtitles/proposals")

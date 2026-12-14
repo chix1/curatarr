@@ -678,6 +678,10 @@ def _bz_hist(key):
 @bazarr.get("/api/movies/history")
 def bz_movie_history(radarrid: int, length: int = -1):
     h = _bz_hist(("m", radarrid))
+    for e in h:   # like Bazarr: the file each download wrote
+        if e.get("score") and not e.get("subtitles_path"):
+            lang = (e.get("language") or {}).get("code2")
+            e["subtitles_path"] = next((x["path"] for x in _bz_sidecars(radarrid) if x["code2"] == lang and not x["hi"] and not x["forced"]), None)
     return {"data": h[:length] if length > 0 else h, "total": len(h)}
 
 

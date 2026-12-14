@@ -105,7 +105,7 @@ async def _mkvpropedit(path: str, target: dict | None):
 
 
 async def tell_plex(item_ids: set[int], job_id=None):
-    """Ask Plex to re-read the changed files (analyze) and refresh the items."""
+    """Ask Plex to re-read the changed files (analyze) and refresh the items (metadata and subtitle files)."""
     conn = await library.plex_connection()
     if not conn:
         return
@@ -117,6 +117,9 @@ async def tell_plex(item_ids: set[int], job_id=None):
         try:
             await plex.analyze(row["plex_key"], item_id=item_id, job_id=job_id,
                                describe=f"Plex: analyze “{row['title']}”")
+            # refresh too: Plex then also picks up added or removed subtitle files next to the video
+            await plex.refresh(row["plex_key"], item_id=item_id, job_id=job_id,
+                               describe=f"Plex: refresh “{row['title']}”")
         except ServiceError:
             pass
 

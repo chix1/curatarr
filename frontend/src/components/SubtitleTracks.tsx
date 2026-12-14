@@ -39,7 +39,6 @@ export default function SubtitleTracks({ itemId, kind, languages, subLangs }:
   const fixFor = (id: number) => (fixes.data ?? []).find((f) => f.subtitle_id === id && f.kind !== 'translation')
   const [shown, setShown] = useState<Set<string>>(new Set())
   const [open, setOpen] = useState<Set<number>>(new Set())
-  const [cmp, setCmp] = useState<number | null>(null)
   const toggle = (id: number) => setOpen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n })
 
   const labels = ov.data?.labels ?? {}
@@ -53,7 +52,7 @@ export default function SubtitleTracks({ itemId, kind, languages, subLangs }:
   const analysing = again.isPending || isRunning(again.data?.job_id)
   const reading = embedded.isPending || isRunning(embedded.data?.job_id)
   const isShow = kind === 'show'
-  const head = [...(isShow ? ['Episode'] : []), 'Score', 'Language', 'Format', 'Where', 'Forced', 'SDH', 'Default', 'Title / file', 'Findings', '']
+  const head = [...(isShow ? ['Episode'] : []), 'Score', 'Bazarr', 'Language', 'Format', 'Where', 'Forced', 'SDH', 'Default', 'Title / file', 'Findings', '']
 
   return (
     <div className="space-y-4">
@@ -98,9 +97,18 @@ export default function SubtitleTracks({ itemId, kind, languages, subLangs }:
                   const findings = t.status === 'image' ? <span className="text-zinc-500">Image subtitle, not read</span>
                     : t.status === 'embedded' ? <span className="text-zinc-500">Not read yet</span>
                     : t.status === 'error' ? <span className="text-red-300">{t.error}</span>
-                    : serious.length ? <span className="text-zinc-300">{serious.slice(0, 2).map((i) => issueText(i, labels)).join(' · ')}{serious.length > 2 ? ` · +${serious.length - 2}` : ''}</span>
-                    : <span className="text-emerald-400/80">No problems found</span>
-                  const isOpen = open.has(t.id)
+                    : (() => {
+                      const v = verdict(t.score, serious.length)
+                      return (
+                        <span className="block">
+                          <span className={clsx('block font-semibold', v.tone)}>{v.label}</span>
+                          {serious.length > 0 && <span className="block text-zinc-400">{serious.map((i) => labels[i.code] ?? i.code).join(', ')}</span>}
+                        </span>
+                      )
+                    })()
+                  // Findings of the subtitle that stays are shown straight away when there is something to look at.
+                  const autoOpen = t.role === 'winner' && t.status === 'ok' && serious.length > 0
+                  const isOpen = autoOpen ? !open.has(t.id) : open.has(t.id)
                   const key = groupKey(t)
                   const isWinner = t.role === 'winner'
                   if (!isWinner && t.role && !shown.has(key) && list.some((x) => groupKey(x) === key && x.role === 'winner')) return null
@@ -113,6 +121,12 @@ export default function SubtitleTracks({ itemId, kind, languages, subLangs }:
                       <tr className={clsx(isOpen && 'bg-zinc-900/60', !isWinner && t.role && 'opacity-60')}>
                         {isShow && <td className="py-1.5 pr-3 align-top font-mono text-xs text-zinc-400">{t.episode_label}</td>}
                         <td className="py-1.5 pr-3 align-top"><ScorePill score={t.status === 'ok' ? t.score : null} after={t.score_after} size="sm" /></td>
+                        <td className="py-1.5 pr-3 align-top text-xs tabular-nums">
+                          {t.bazarr_score ? (
+                            <span title={t.bazarr_score.embedded ? 'Embedded in the video file: always 100 %' : `${t.bazarr_score.action ?? 'Downloaded'} by Bazarr from ${t.bazarr_score.provider ?? '?'}${t.bazarr_score.when ? `, ${t.bazarr_score.when}` : ''}`}
+                              className={clsx(bazarrTone(t.bazarr_score.score))}>{t.bazarr_score.score}</span>
+                          ) : <span className="text-zinc-600" title="Not downloaded by Bazarr (no score in its history)">–</span>}
+                        </td>
                         <td className="py-1.5 pr-3 align-top text-zinc-300">{t.language ? t.language_name : <span className="text-red-300">Unknown</span>}</td>
                         <td className="py-1.5 pr-3 align-top text-zinc-300">{t.format_name}</td>
                         <td className="py-1.5 pr-3 align-top">{t.kind === 'external' ? <Badge tone="info">External</Badge> : <span className="text-zinc-300">Embedded</span>}</td>
@@ -134,11 +148,6 @@ export default function SubtitleTracks({ itemId, kind, languages, subLangs }:
                                 className="flex items-center gap-1 rounded border border-amber-500/40 px-1.5 py-0.5 text-amber-200 hover:border-amber-400">
                                 <Sparkles size={12} className={clsx(fixing && 'animate-pulse')} />{fixing ? 'Working…' : 'Clean & sync'}
                               </button>
-                            )}
-                            {canFix && (
-                              <button onClick={() => setCmp(cmp === t.id ? null : t.id)}
-                                title="Show side by side what cleanit's tidy rules and Curatarr's own rules would change. Nothing is saved."
-                                className={clsx('hover:text-zinc-100', cmp === t.id ? 'text-zinc-100' : 'text-zinc-400')}>{cmp === t.id ? 'Hide tidy' : 'Compare tidy'}</button>
                             )}
                             {(issues.length > 0 || t.status === 'ok') && (
                               <button onClick={() => toggle(t.id)} className="text-zinc-400 hover:text-zinc-100">{isOpen ? 'Hide' : 'Details'}</button>
@@ -163,13 +172,6 @@ export default function SubtitleTracks({ itemId, kind, languages, subLangs }:
                         <tr className="bg-zinc-900/60">
                           <td colSpan={head.length} className="px-3 pb-3 pt-1">
                             <Details t={t} labels={labels} lab={lab} issues={issues} />
-                          </td>
-                        </tr>
-                      )}
-                      {cmp === t.id && (
-                        <tr>
-                          <td colSpan={head.length} className="px-3 pb-3 pt-1">
-                            <TidyCompare subId={t.id} />
                           </td>
                         </tr>
                       )}
@@ -266,6 +268,21 @@ function TranslatePanel({ itemId, fixes, mediaFileOf, busy, onAction }: {
       })}
     </section>
   )
+}
+
+/** A plain verdict from the score, so good and bad can be told apart without opening anything. */
+function verdict(score: number | null | undefined, problems: number): { label: string; tone: string } {
+  if (score == null) return { label: 'Not graded', tone: 'text-zinc-500' }
+  if (score >= 90 && problems === 0) return { label: 'Good', tone: 'text-emerald-400' }
+  if (score >= 90) return { label: 'Good, small things', tone: 'text-emerald-400' }
+  if (score >= 75) return { label: 'Check it', tone: 'text-yellow-300' }
+  if (score >= 50) return { label: 'Needs work', tone: 'text-orange-300' }
+  return { label: 'Poor', tone: 'text-red-300' }
+}
+
+function bazarrTone(score: string): string {
+  const n = parseFloat(score)
+  return Number.isNaN(n) ? 'text-zinc-300' : n >= 90 ? 'text-emerald-300' : n >= 75 ? 'text-yellow-300' : 'text-orange-300'
 }
 
 function Details({ t, labels, lab, issues }: { t: SubTrack; labels: Record<string, string>; lab: (at?: number | null) => string; issues: SubTrack['issues'] }) {
@@ -420,79 +437,6 @@ function Proposal({ fx, labUrl, busy, onAction, onRedo }:
             <button onClick={() => setAll(!all)} className="text-zinc-500 hover:text-zinc-200">{all ? 'Show fewer' : `Show all ${fx.changes.length} ${fx.kind === 'translation' ? 'lines' : 'changes'}`}</button>
           )}
         </div>
-      )}
-    </div>
-  )
-}
-
-type TidyRow = { t: number; original: string | null; cleanit: string | null; curatarr: string | null; cleanit_rules: string[]; curatarr_rules: string[]; same: boolean }
-type TidyResult = { language: string; summary: { lines: number; differ: number; cleanit?: { changed?: number; error?: string }; curatarr?: { changed?: number; error?: string } }; rows: TidyRow[] }
-type TidyFilter = 'differ' | 'all' | 'cleanit' | 'curatarr'
-
-/** cleanit's own tidy rules next to Curatarr's rule set, run on the same copy. Nothing is saved. */
-function TidyCompare({ subId }: { subId: number }) {
-  const q = useQuery({ queryKey: ['tidy-compare', subId], queryFn: () => api<TidyResult>(`/subtitles/${subId}/tidy-compare`), staleTime: 0, gcTime: 0 })
-  const [filter, setFilter] = useState<TidyFilter>('differ')
-  const [all, setAll] = useState(false)
-  if (q.isLoading) return <div className="text-xs text-zinc-400">Running both rule sets…</div>
-  if (q.error || !q.data) return <div className="text-xs text-red-300">{String((q.error as Error)?.message ?? 'Failed')}</div>
-  const d = q.data
-  const rows = d.rows.filter((r) => filter === 'all' ? true : filter === 'differ' ? !r.same
-    : filter === 'cleanit' ? r.cleanit != null && r.curatarr == null : r.curatarr != null && r.cleanit == null)
-  const shown = all ? rows : rows.slice(0, 40)
-  const only = (a: string | null, b: string | null) => d.rows.filter((r) => r[a as 'cleanit'] != null && r[b as 'cleanit'] == null).length
-  const chips: [TidyFilter, string, number][] = [
-    ['differ', 'Different result', d.summary.differ], ['all', 'All changes', d.rows.length],
-    ['cleanit', 'Only cleanit', only('cleanit', 'curatarr')], ['curatarr', 'Only Curatarr', only('curatarr', 'cleanit')],
-  ]
-  const cell = (orig: string | null, val: string | null, rules: string[]) => val == null
-    ? <span className="text-zinc-600">unchanged</span>
-    : (
-      <>
-        <div className="whitespace-pre-wrap text-zinc-300">{val === '' ? <span className="text-red-300">line removed</span> : orig != null ? <CharDiff a={orig} b={val} /> : val}</div>
-        {rules.length > 0 && <div className="mt-0.5 font-mono text-[10px] text-zinc-500">{rules.join(' · ')}</div>}
-      </>
-    )
-  const err = (v?: { error?: string }) => v?.error && <span className="text-red-300">failed</span>
-  return (
-    <div className="rounded-lg border border-zinc-700 bg-zinc-900/60 p-3">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-        <span className="font-medium text-zinc-200">Tidy-up comparison</span>
-        <span className="text-xs text-zinc-400">{d.summary.lines} lines · cleanit tidy {err(d.summary.cleanit) ?? `${d.summary.cleanit?.changed ?? 0} changed`} · Curatarr {err(d.summary.curatarr) ?? `${d.summary.curatarr?.changed ?? 0} changed`} · nothing is saved</span>
-        <button onClick={() => q.refetch()} className="ml-auto flex items-center gap-1 text-xs text-zinc-400 hover:text-zinc-100"><RefreshCcw size={12} />Run again</button>
-      </div>
-      <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
-        {chips.map(([k, label, n]) => (
-          <button key={k} onClick={() => { setFilter(k); setAll(false) }}
-            className={clsx('rounded-full border px-2 py-0.5', filter === k ? 'border-amber-400 text-amber-200' : 'border-zinc-700 text-zinc-400 hover:border-zinc-500')}>
-            {label} {n}
-          </button>
-        ))}
-      </div>
-      {rows.length === 0 ? <div className="mt-2 text-xs text-zinc-500">Nothing here.</div> : (
-        <table className="mt-2 w-full table-fixed text-xs">
-          <thead>
-            <tr className="text-left text-zinc-500">
-              <th className="w-16 pb-1 font-normal">Time</th>
-              <th className="pb-1 font-normal">Original</th>
-              <th className="pb-1 font-normal">cleanit tidy</th>
-              <th className="pb-1 font-normal">Curatarr</th>
-            </tr>
-          </thead>
-          <tbody>
-            {shown.map((r, i) => (
-              <tr key={i} className="border-t border-zinc-800 align-top">
-                <td className="py-1 pr-2 font-mono text-zinc-500">{fmtTime(r.t)}</td>
-                <td className="whitespace-pre-wrap py-1 pr-3 text-zinc-400">{r.original ?? <span className="text-zinc-600">(new line)</span>}</td>
-                <td className="py-1 pr-3">{cell(r.original, r.cleanit, r.cleanit_rules)}</td>
-                <td className="py-1">{cell(r.original, r.curatarr, r.curatarr_rules)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      {rows.length > 40 && (
-        <button onClick={() => setAll(!all)} className="mt-1 text-xs text-zinc-500 hover:text-zinc-200">{all ? 'Show fewer' : `Show all ${rows.length}`}</button>
       )}
     </div>
   )

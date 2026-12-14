@@ -47,7 +47,7 @@ def _job_types():
                          "description": "Ask Muxarr to queue every file that needs track or metadata work.",
                          "run": muxarr.queue_all},
         "muxarr_pickup": {"label": "Muxarr: pick up processed files", "touches_disks": True,
-                          "description": "Read files Muxarr changed since the last check and have Plex analyze them. Only those files are read.",
+                          "description": "Read files Muxarr changed since the last check (tracks and subtitles), and have Plex analyze and refresh them. Only those files are read.",
                           "run": muxarr.pick_up_processed},
         "verify_batch": {"label": "Verify a batch against the files", "touches_disks": True,
                          "description": "Check the files verified longest ago (or never) against the disk; Plex is told when its info was outdated.",
@@ -75,6 +75,10 @@ def _job_types():
                                      "description": "Rewrite MKV files without the embedded subtitle tracks whose language has an approved "
                                                     "external subtitle (mkvmerge, no re-encoding). Writes a full copy of each file; hard-linked files are skipped.",
                                      "run": lambda job: subembed.strip_all(job)},
+        "subtitles_other_languages": {"label": "Remove subtitles in other languages", "touches_disks": False,
+                                      "description": "Remove external subtitle files in languages you don't keep (by the language code in the "
+                                                     "file name; files without one are left alone). Embedded tracks are Muxarr's job. Copies go to the trash.",
+                                      "run": lambda job: subclean.remove_all(job, roles={"unwanted"})},
         "subtitles_cleanup": {"label": "Remove extra subtitles", "touches_disks": False,
                               "description": "Remove the external subtitle files that are ready to go (duplicates, SDH copies, forced and other "
                                              "versions next to an approved one, languages you don't keep). Copies are kept in the trash.",
@@ -104,6 +108,8 @@ DEFAULTS = [
     ("Check final locks", "final_locks", {"type": "interval", "hours": 1}, 1),
     ("Check Bazarr locks", "bazarr_locks", {"type": "interval", "hours": 1}, 1),
     ("Muxarr: pick up processed files", "muxarr_pickup", {"type": "interval", "hours": 1}, 1),
+    ("Muxarr: process everything that needs work", "muxarr_queue", {"type": "daily", "time": "01:00"}, 1),
+    ("Remove subtitles in other languages", "subtitles_other_languages", {"type": "daily", "time": "04:15"}, 1),
 ]
 
 
