@@ -11,14 +11,16 @@ type Rule = {
   id?: number; name: string; kind: 'movie' | 'show'; enabled: number | boolean; sections: Section[]
   action: string; list_exclusion: number | boolean; days: number; max_per_run: number; protect_final: number | boolean
   plex_collection: number | boolean; collection_title?: string | null; collection_home: number | boolean
+  keep_ids?: number[]; unkeep_ids?: number[]
   queued?: number; queued_size?: number; next_due?: string | null; last_run?: string | null
   last_result?: { matched: number; added: number; left: number; handled: number; failed: number; freed: number } | null
 }
 type Field = { key: string; label: string; group: string; type: string; kinds: string[] }
 type Overview = { rules: Rule[]; queued: number; queued_size: number; handled_30d: number; freed_30d: number; fields: Field[]
   ops: Record<string, { key: string; label: string }[]>; actions: Record<string, string>; has: { radarr: boolean; sonarr: boolean } }
-type Match = { id: number; title: string; year?: number; kind: string; size?: number; in_arr: boolean; reasons: string[]; due?: string; matched_at?: string }
-type Preview = { count: number; size: number; protected: number; not_in_arr: number; of: number; items: Match[] }
+type Match = { id: number; title: string; year?: number; kind: string; size?: number; in_arr: boolean; reasons: string[]; due?: string; matched_at?: string
+  kept?: boolean; kept_everywhere?: boolean; final?: boolean; resolution?: string | null; imdb?: number | null; votes?: number | null; rating?: number | null }
+type Preview = { count: number; size: number; protected: number; kept: number; not_in_arr: number; of: number; items: Match[] }
 type History = { id: number; at: string; rule_name?: string; item_id: number; title: string; year?: number; action: string; list_exclusion: number; size?: number; ok: number; detail: string; by: string }
 
 const NEW: Rule = { name: '', kind: 'movie', enabled: 1, sections: [{ rules: [{ field: 'year', op: 'lt', value: '1970' }] }], action: 'nothing',
@@ -161,8 +163,16 @@ function Editor({ ov, draft, setDraft, close }: { ov: Overview; draft: Rule; set
   const groups = [...new Set(fields.map((f) => f.group))]
   const [debounced, setDebounced] = useState(draft)
   useEffect(() => { const t = setTimeout(() => setDebounced(draft), 400); return () => clearTimeout(t) }, [draft])
-  const pv = useQuery({ queryKey: ['cleanup-preview', JSON.stringify({ k: debounced.kind, s: debounced.sections, p: debounced.protect_final, id: debounced.id })],
-    queryFn: () => api<Preview>('/cleanup/preview', { method: 'POST', json: debounced }) })
+  const pv = useQuery({ queryKey: ['cleanup-preview', JSON.stringify({ k: debounced.kind, s: debounced.sections, p: debounced.protect_final, id: debounced.id,
+    keep: debounced.keep_ids, unkeep: debounced.unkeep_ids })],
+    queryFn: () => api<Preview>('/cleanup/preview', { method: 'POST', json: debounced }), placeholderData: (prev) => prev })
+  const toggleKeep = (m: Match) => {
+    if (m.final) return
+    const keep = new Set(draft.keep_ids ?? []), unkeep = new Set(draft.unkeep_ids ?? [])
+    if (m.kept) { keep.delete(m.id); unkeep.add(m.id) } else { unkeep.delete(m.id); keep.add(m.id) }
+    const next = { ...draft, keep_ids: [...keep], unkeep_ids: [...unkeep] }
+    setDraft(next); setDebounced(next)
+  }
   const save = useMutation({ mutationFn: () => api<Rule>('/cleanup/rules', { method: 'POST', json: draft }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['cleanup'] }); close() } })
   const del = useMutation({ mutationFn: () => api(`/cleanup/rules/${draft.id}`, { method: 'DELETE' }),
@@ -176,8 +186,8 @@ function Editor({ ov, draft, setDraft, close }: { ov: Overview; draft: Rule; set
         <button onClick={close} className="text-sm text-zinc-400 hover:text-zinc-100">← Clean-up</button>
         <h1 className="text-2xl font-semibold">{draft.id ? 'Edit rule' : 'New rule'}</h1>
       </div>
-      <div className="mt-5 grid gap-6 xl:grid-cols-[minmax(0,1fr)_28rem]">
-        <div className="space-y-5">
+      <div className="mt-5 grid gap-6">
+        <div className="max-w-5xl space-y-5">
           <div className="flex flex-wrap gap-3">
             <input value={draft.name} onChange={(e) => set({ name: e.target.value })} placeholder="Name, e.g. Old and poorly rated"
               className="min-w-[18rem] flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm" />
@@ -280,34 +290,21 @@ function Editor({ ov, draft, setDraft, close }: { ov: Overview; draft: Rule; set
           </div>
         </div>
 
-        <aside className="h-fit rounded-xl border border-zinc-800 bg-zinc-900/50 p-4 xl:sticky xl:top-4">
-          <div className="text-sm font-medium text-zinc-200">Matches now</div>
-          {!pv.data ? <p className="mt-2 text-sm text-zinc-500">Checking…</p> : (
-            <>
-              <div className="mt-2 flex items-end gap-3">
-                <span className="text-3xl font-semibold tabular-nums">{pv.data.count}</span>
-                <span className="pb-1 text-xs text-zinc-400">of {pv.data.of} · {formatBytes(pv.data.size) || '0 B'}</span>
-              </div>
-              <div className="mt-1 space-y-0.5 text-xs text-zinc-500">
-                {pv.data.protected > 0 && <div><Shield size={11} className="mr-1 inline" />{pv.data.protected} kept or locked as final, left out</div>}
-                {pv.data.not_in_arr > 0 && <div>{pv.data.not_in_arr} not in {draft.kind === 'movie' ? 'Radarr' : 'Sonarr'}: listed, never deleted</div>}
-              </div>
-              <div className="mt-3 max-h-[60vh] space-y-2 overflow-auto pr-1">
-                {pv.data.items.map((m) => (
-                  <Link key={m.id} to={`/item/${m.id}`} target="_blank" className="flex gap-2 rounded-lg p-1 hover:bg-zinc-800/60">
-                    <img src={imageUrl(m.id, 80)} alt="" loading="lazy" className="h-12 w-8 shrink-0 rounded bg-zinc-800 object-cover" />
-                    <div className="min-w-0 text-xs">
-                      <div className="truncate text-sm text-zinc-200">{m.title} {m.year && <span className="text-zinc-500">({m.year})</span>}</div>
-                      <div className="truncate text-zinc-500">{m.reasons.join(' · ')}</div>
-                      <div className="text-zinc-600">{formatBytes(m.size)}{!m.in_arr && ' · not in Radarr/Sonarr'}</div>
-                    </div>
-                  </Link>
-                ))}
-                {pv.data.count > pv.data.items.length && <p className="text-xs text-zinc-500">… and {pv.data.count - pv.data.items.length} more</p>}
-              </div>
-            </>
-          )}
-        </aside>
+        <section>
+          <div className="flex flex-wrap items-end gap-x-4 gap-y-1">
+            <h2 className="text-lg font-semibold">Matches now</h2>
+            {pv.data && (
+              <span className="pb-0.5 text-sm text-zinc-400">
+                <span className="text-zinc-100">{pv.data.count}</span> of {pv.data.of} would go · {formatBytes(pv.data.size) || '0 B'}
+                {pv.data.protected > 0 && <span className="text-zinc-500"> · {pv.data.protected} kept or locked as final</span>}
+                {pv.data.not_in_arr > 0 && <span className="text-zinc-500"> · {pv.data.not_in_arr} not in {draft.kind === 'movie' ? 'Radarr' : 'Sonarr'} (never deleted)</span>}
+              </span>
+            )}
+            <span className="pb-0.5 text-xs text-zinc-500">Click a poster to keep it; click again to let it go. Saved with the rule.</span>
+          </div>
+          {!pv.data ? <p className="mt-3 text-sm text-zinc-500">Checking…</p>
+            : <PosterGrid items={pv.data.items} onToggle={(m) => toggleKeep(m)} kindName={draft.kind === 'movie' ? 'Radarr' : 'Sonarr'} />}
+        </section>
       </div>
     </div>
   )
@@ -352,10 +349,12 @@ function RuleView({ ov, id, close, edit }: { ov: Overview; id: number; close: ()
     onSuccess: () => { setSel(new Set()); setConfirming(false); setTimeout(refresh, 2500) } })
   const run = useMutation({ mutationFn: () => api(`/cleanup/rules/${id}/run`, { method: 'POST' }), onSuccess: () => setTimeout(refresh, 2500) })
   const items = q.data?.items ?? []
-  const chosen = items.filter((m) => sel.has(m.id))
+  const waiting = items.filter((m) => !m.kept)
+  const keptItems = items.filter((m) => m.kept)
+  const chosen = waiting.filter((m) => sel.has(m.id))
   const selSize = chosen.reduce((n, m) => n + (m.size ?? 0), 0)
   const arr = r?.kind === 'show' ? 'Sonarr' : 'Radarr'
-  const all = useMemo(() => items.length > 0 && items.every((m) => sel.has(m.id)), [items, sel])
+  const all = useMemo(() => waiting.length > 0 && waiting.every((m) => sel.has(m.id)), [waiting, sel])
   if (!r) return <div className="px-8 py-6 text-zinc-500">Loading…</div>
   return (
     <div className="px-8 py-6">
@@ -369,11 +368,14 @@ function RuleView({ ov, id, close, edit }: { ov: Overview; id: number; close: ()
         </div>
       </div>
       <div className="mt-5 flex items-center gap-1.5 text-sm">
-        {([['queue', `${r.action === 'nothing' ? 'Matches' : 'Waiting'} ${items.length}`], ['kept', `Kept ${q.data?.kept.length ?? 0}`], ['history', `History ${q.data?.history.length ?? 0}`]] as const).map(([k, l]) => (
+        {([['queue', `${r.action === 'nothing' ? 'Matches' : 'Waiting'} ${waiting.length}`], ['kept', `Kept ${q.data?.kept.length ?? 0}`], ['history', `History ${q.data?.history.length ?? 0}`]] as const).map(([k, l]) => (
           <button key={k} onClick={() => setTab(k)} className={clsx('rounded-full border px-3 py-1', tab === k ? 'border-amber-500/50 bg-amber-500/10 text-amber-200' : 'border-zinc-800 text-zinc-400')}>{l}</button>
         ))}
-        {tab === 'queue' && items.length > 0 && (
+        {tab === 'queue' && waiting.length > 0 && (
           <div className="ml-auto flex items-center gap-2 text-xs">
+            <label className="flex items-center gap-1.5 text-zinc-400">
+              <input type="checkbox" checked={all} onChange={(e) => setSel(e.target.checked ? new Set(waiting.map((m) => m.id)) : new Set())} className="accent-amber-500" />Select all
+            </label>
             {sel.size > 0 && !confirming && (
               <button onClick={() => setConfirming(true)} className="inline-flex items-center gap-1 rounded-lg bg-red-500/90 px-3 py-1.5 font-medium text-white hover:bg-red-500"><Eraser size={13} />Handle {sel.size} now</button>
             )}
@@ -397,35 +399,17 @@ function RuleView({ ov, id, close, edit }: { ov: Overview; id: number; close: ()
         </div>
       )}
       {tab === 'queue' && (
-        <div className="mt-4 divide-y divide-zinc-800/70 border-y border-zinc-800/70">
-          {items.length > 0 && (
-            <label className="flex items-center gap-3 py-2 text-xs text-zinc-500">
-              <input type="checkbox" checked={all} onChange={(e) => setSel(e.target.checked ? new Set(items.map((m) => m.id)) : new Set())} className="accent-amber-500" />Select all
-            </label>
-          )}
-          {items.map((m) => {
-            const left = daysLeft(m.due)
-            return (
-              <div key={m.id} className="flex items-center gap-3 py-2.5">
-                <input type="checkbox" checked={sel.has(m.id)} onChange={(e) => { const s = new Set(sel); e.target.checked ? s.add(m.id) : s.delete(m.id); setSel(s) }} className="accent-amber-500" />
-                <img src={imageUrl(m.id, 80)} alt="" loading="lazy" className="h-14 w-10 shrink-0 rounded bg-zinc-800 object-cover" />
-                <div className="min-w-0 flex-1">
-                  <Link to={`/item/${m.id}`} className="text-sm font-medium hover:text-amber-400">{m.title}</Link> {m.year && <span className="text-xs text-zinc-500">({m.year})</span>}
-                  <div className="truncate text-xs text-zinc-400">{m.reasons.join(' · ')}</div>
-                  <div className="text-xs text-zinc-500">{formatBytes(m.size)}{!m.in_arr && ` · not in ${arr}, won't be deleted`}</div>
-                </div>
-                <div className="w-36 text-right text-xs">
-                  {r.action === 'nothing' ? <span className="text-zinc-500">listed only</span>
-                    : left != null && left > 0 ? <span className={clsx(left <= 3 ? 'text-amber-300' : 'text-zinc-400')}>leaves in {left} day{left === 1 ? '' : 's'}</span>
-                    : <span className="text-red-300">on the next run</span>}
-                </div>
-                <button onClick={() => keep.mutate({ item_id: m.id, keep: true })} title="Never let this rule touch it"
-                  className="inline-flex items-center gap-1 rounded-md border border-zinc-700 px-2.5 py-1 text-xs hover:border-emerald-500/60"><Shield size={12} />Keep</button>
-              </div>
-            )
-          })}
-          {items.length === 0 && <p className="py-6 text-center text-sm text-zinc-500">{r.last_run ? 'Nothing matches right now.' : 'Run the rule to fill this list.'}</p>}
-        </div>
+        <>
+          <p className="mt-3 text-xs text-zinc-500">
+            Click a poster to keep it (this rule never touches it again); click a kept one to let it go.
+            Tick the box in the corner to pick titles to handle now.
+          </p>
+          {waiting.length === 0 && !keptItems.length
+            ? <p className="py-10 text-center text-sm text-zinc-500">{r.last_run ? 'Nothing matches right now.' : 'Run the rule to fill this list.'}</p>
+            : <PosterGrid items={[...waiting, ...keptItems]} kindName={arr} showDue={r.action !== 'nothing'}
+                onToggle={(m) => keep.mutate({ item_id: m.id, keep: !m.kept, all: m.kept_everywhere })}
+                selected={sel} onSelect={(m, on) => { const n = new Set(sel); on ? n.add(m.id) : n.delete(m.id); setSel(n) }} />}
+        </>
       )}
       {tab === 'kept' && (
         <div className="mt-4 divide-y divide-zinc-800/70 border-y border-zinc-800/70">
@@ -460,4 +444,71 @@ function HistoryList({ rows }: { rows: History[] }) {
       {rows.length === 0 && <p className="py-6 text-center text-sm text-zinc-500">Nothing handled yet.</p>}
     </div>
   )
+}
+
+// ---------------------------------------------------------------- posters, like the Movies page
+
+function PosterGrid({ items, onToggle, kindName, showDue, selected, onSelect }: {
+  items: Match[]; onToggle: (m: Match) => void; kindName: string; showDue?: boolean
+  selected?: Set<number>; onSelect?: (m: Match, on: boolean) => void
+}) {
+  return (
+    <div className="mt-4 grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-5">
+      {items.map((m) => <Poster key={m.id} m={m} onToggle={onToggle} kindName={kindName} showDue={showDue}
+        selected={selected?.has(m.id)} onSelect={onSelect} />)}
+    </div>
+  )
+}
+
+function Poster({ m, onToggle, kindName, showDue, selected, onSelect }: {
+  m: Match; onToggle: (m: Match) => void; kindName: string; showDue?: boolean; selected?: boolean; onSelect?: (m: Match, on: boolean) => void
+}) {
+  const [err, setErr] = useState(false)
+  const out = m.kept || m.final
+  const left = daysLeft(m.due)
+  return (
+    <div className="group relative">
+      <button onClick={() => onToggle(m)} disabled={m.final} title={m.final ? 'Locked as final: never touched' : m.kept ? 'Kept – click to let it go' : `${m.reasons.join('\n')}\n\nClick to keep`}
+        className={clsx('relative block aspect-[2/3] w-full overflow-hidden rounded-xl bg-zinc-900 text-left ring-1 transition',
+          selected ? 'ring-2 ring-red-500' : out ? 'ring-emerald-500/40' : 'ring-zinc-800 hover:ring-2 hover:ring-amber-500/70', m.final && 'cursor-default')}>
+        {!err
+          ? <img src={imageUrl(m.id, 300)} loading="lazy" onError={() => setErr(true)} alt=""
+              className={clsx('h-full w-full object-cover transition duration-300', out ? 'opacity-35 grayscale' : 'group-hover:scale-[1.03]')} />
+          : <div className="flex h-full items-center justify-center p-3 text-center text-sm text-zinc-500">{m.title}</div>}
+        {out && (
+          <div className="absolute inset-0 flex items-center justify-center">
+            <span className={clsx('inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold', m.final ? 'bg-zinc-800 text-zinc-300' : 'bg-emerald-500/90 text-zinc-950')}>
+              <Shield size={12} />{m.final ? 'Final' : m.kept_everywhere ? 'Kept (all rules)' : 'Kept'}
+            </span>
+          </div>
+        )}
+        <div className="absolute right-1.5 top-1.5 flex flex-col items-end gap-1">
+          {m.size ? <Chip>{formatBytes(m.size)}</Chip> : null}
+          {m.resolution && <Chip>{m.resolution}</Chip>}
+        </div>
+        {!out && (
+          <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/60 to-transparent p-2 pt-8 text-[11px] leading-tight text-zinc-200">
+            {m.reasons.slice(0, 2).map((r, i) => <div key={i} className="truncate">{r}</div>)}
+            {!m.in_arr && <div className="text-amber-300">Not in {kindName}</div>}
+            {showDue && left != null && <div className={clsx('font-semibold', left <= 3 ? 'text-red-300' : 'text-amber-200')}>{left <= 0 ? 'Goes on the next run' : `Goes in ${left} day${left === 1 ? '' : 's'}`}</div>}
+          </div>
+        )}
+      </button>
+      {onSelect && !out && (
+        <input type="checkbox" checked={!!selected} onChange={(e) => onSelect(m, e.target.checked)} title="Pick to handle now"
+          className={clsx('absolute left-2 top-2 z-10 h-4 w-4 accent-red-500 transition', selected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100')} />
+      )}
+      <div className="mt-2 px-0.5">
+        <Link to={`/item/${m.id}`} target="_blank" className="block truncate text-sm font-medium text-zinc-200 hover:text-amber-400">{m.title}</Link>
+        <div className="flex items-center gap-2 text-xs text-zinc-500">
+          <span>{m.year ?? ''}</span>
+          {m.imdb != null && <span className="text-zinc-400" title={`IMDb${m.votes != null ? `, ${m.votes.toLocaleString('sv-SE')} votes` : ''}`}>IMDb {m.imdb}{m.votes != null ? ` · ${m.votes >= 1000 ? `${Math.round(m.votes / 1000)}k` : m.votes}` : ''}</span>}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function Chip({ children }: { children: React.ReactNode }) {
+  return <span className="rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-zinc-200 backdrop-blur">{children}</span>
 }

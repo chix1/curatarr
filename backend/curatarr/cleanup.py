@@ -337,8 +337,10 @@ async def contexts(kind: str) -> list[dict]:
 
 def _brief(ctx: dict) -> dict:
     it = ctx["item"]
+    imdb = ((ctx["arr"].get("ratings") or {}).get("imdb") or {})
     return {"id": it["id"], "title": it["title"], "year": it.get("year"), "kind": it["kind"], "size": ctx["size"],
-            "in_arr": bool(it.get("arr_id"))}
+            "in_arr": bool(it.get("arr_id")), "resolution": ctx["files"].get("resolution"),
+            "imdb": imdb.get("value"), "votes": imdb.get("votes"), "rating": ctx["meta"].get("audience_rating") or ctx["meta"].get("rating")}
 
 
 async def _kept(rule_id: int | None) -> set[int]:
@@ -346,22 +348,24 @@ async def _kept(rule_id: int | None) -> set[int]:
     return {r["item_id"] for r in rows}
 
 
-async def preview(rule: dict, limit: int = 300) -> dict:
-    """What a (draft) rule group matches now, with the reasons; nothing is stored."""
+async def preview(rule: dict, limit: int = 1000) -> dict:
+    """What a (draft) rule group matches now, with the reasons; nothing is stored. Titles you keep
+    (saved, or picked in this draft) and titles locked as final are included, marked, so they can
+    be seen and un-kept; they don't count."""
     ctxs = await contexts(rule.get("kind") or "movie")
-    kept = await _kept(rule.get("id"))
-    matched, protected = [], 0
+    kept = (await _kept(rule.get("id")) | {int(i) for i in rule.get("keep_ids") or []}) - {int(i) for i in rule.get("unkeep_ids") or []}
+    matched = []
     for c in ctxs:
         ok, why = evaluate(rule.get("sections") or [], c)
         if not ok:
             continue
-        if c["item"]["id"] in kept or (rule.get("protect_final", 1) and c["final"]):
-            protected += 1
-            continue
-        matched.append({**_brief(c), "reasons": why})
-    matched.sort(key=lambda m: -(m["size"] or 0))
-    return {"count": len(matched), "size": sum(m["size"] or 0 for m in matched), "protected": protected,
-            "not_in_arr": sum(1 for m in matched if not m["in_arr"]), "of": len(ctxs), "items": matched[:limit]}
+        final = bool(rule.get("protect_final", 1) and c["final"])
+        matched.append({**_brief(c), "reasons": why, "kept": c["item"]["id"] in kept, "final": final})
+    live = [m for m in matched if not m["kept"] and not m["final"]]
+    matched.sort(key=lambda m: (m["kept"] or m["final"], m["title"].lower()))
+    return {"count": len(live), "size": sum(m["size"] or 0 for m in live), "protected": len(matched) - len(live),
+            "kept": sum(1 for m in matched if m["kept"]), "not_in_arr": sum(1 for m in live if not m["in_arr"]),
+            "of": len(ctxs), "items": matched[:limit]}
 
 
 # ---------------------------------------------------------------- rule groups
@@ -399,6 +403,11 @@ async def save(body: dict) -> dict:
         await db.execute(f"INSERT INTO cleanup_rule ({cols}, created_at, updated_at) VALUES ({', '.join('?' * len(fields))}, ?, ?)",
                          (*fields.values(), now, now))
         rid = (await db.fetchone("SELECT max(id) AS id FROM cleanup_rule"))["id"]
+    for i in body.get("keep_ids") or []:
+        await keep(int(i), rid, True)
+    for i in body.get("unkeep_ids") or []:
+        await keep(int(i), rid, False)
+        await keep(int(i), None, False)
     events.library_changed()
     return _rule_out(await db.fetchone("SELECT * FROM cleanup_rule WHERE id=?", (rid,)))
 
@@ -418,16 +427,30 @@ async def queue(rule_id: int) -> dict:
     r = await db.fetchone("SELECT * FROM cleanup_rule WHERE id=?", (rule_id,))
     if not r:
         raise LookupError("No such rule")
-    rows = await db.fetchall("SELECT q.*, i.title, i.year, i.kind, i.arr_id FROM cleanup_queue q JOIN item i ON i.id=q.item_id "
-                             "WHERE q.rule_id=? ORDER BY q.matched_at, i.sort_title", (rule_id,))
+    rows = await db.fetchall("SELECT q.*, i.title, i.year, i.kind, i.arr_id, i.arr_meta, i.meta FROM cleanup_queue q JOIN item i ON i.id=q.item_id "
+                             "WHERE q.rule_id=? ORDER BY i.sort_title", (rule_id,))
+
+    def extra(row):
+        imdb = ((json.loads(row.get("arr_meta") or "{}").get("ratings") or {}).get("imdb") or {})
+        meta = json.loads(row.get("meta") or "{}")
+        return {"imdb": imdb.get("value"), "votes": imdb.get("votes"), "rating": meta.get("audience_rating") or meta.get("rating")}
     out = []
     for q in rows:
         due = _date(q["matched_at"]) + timedelta(days=r["days"])
         out.append({"id": q["item_id"], "title": q["title"], "year": q["year"], "kind": q["kind"], "size": q["size"],
                     "in_arr": bool(q["arr_id"]), "matched_at": q["matched_at"], "due": _iso(due),
-                    "reasons": json.loads(q["reasons"] or "[]")})
-    kept = await db.fetchall("SELECT k.*, i.year FROM cleanup_keep k LEFT JOIN item i ON i.id=k.item_id "
+                    "reasons": json.loads(q["reasons"] or "[]"), "kept": False, **extra(q)})
+    kept = await db.fetchall("SELECT k.*, i.year, i.kind, i.arr_id, i.arr_meta, i.meta, "
+                             "(SELECT coalesce(sum(mf.size),0) FROM media_file mf JOIN item x ON x.id=mf.item_id "
+                             " WHERE x.id=k.item_id OR x.parent_id=k.item_id) AS size "
+                             "FROM cleanup_keep k LEFT JOIN item i ON i.id=k.item_id "
                              "WHERE k.rule_id IS NULL OR k.rule_id=? ORDER BY k.at DESC", (rule_id,))
+    for k in kept:
+        out.append({"id": k["item_id"], "title": k["title"], "year": k["year"], "kind": k["kind"], "size": k["size"],
+                    "in_arr": bool(k["arr_id"]), "reasons": [], "kept": True, "kept_everywhere": k["rule_id"] is None,
+                    **extra(k)})
+        for f in ("arr_meta", "meta"):
+            k.pop(f, None)
     hist = await db.fetchall("SELECT * FROM cleanup_history WHERE rule_id=? ORDER BY id DESC LIMIT 300", (rule_id,))
     return {"rule": _rule_out(r), "items": out, "kept": kept, "history": hist}
 
