@@ -299,6 +299,32 @@ async def run(job: jobs.Job, dry: bool = False, limit: int | None = None) -> str
             + (f", {failed} failed" if failed else "") + ("" if todo else " (nothing new)"))
 
 
+async def saved_automatically(limit: int = 500) -> list[dict]:
+    """Files the automation saved, newest first, that can still be undone."""
+    rows = await db.fetchall(
+        "SELECT f.id, f.item_id, f.created_at, f.message, s.ref, i.title, i.year FROM subfix f "
+        "JOIN subtitle s ON s.id=f.subtitle_id JOIN item i ON i.id=f.item_id "
+        "WHERE f.status='applied' AND f.auto=1 AND f.kind='fix' ORDER BY f.id DESC LIMIT ?", (limit,))
+    return rows
+
+
+async def undo_all(job: jobs.Job) -> str:
+    from . import subfix
+    rows = await saved_automatically(100000)
+    await job.set_total(len(rows))
+    done = failed = 0
+    for r in rows:
+        await job.checkpoint()
+        try:
+            await subfix.undo(r["id"])
+            done += 1
+        except Exception as e:  # noqa: BLE001
+            failed += 1
+            await job.log("subtitles", f"Could not undo {r['ref']}: {e}", level="error", item_id=r["item_id"])
+        await job.advance(message=r["ref"])
+    return f"Put back {done} original subtitle files" + (f", {failed} failed" if failed else "")
+
+
 async def to_review() -> dict:
     """Open proposals, newest first, for the Subtitles page."""
     rows = await db.fetchall(

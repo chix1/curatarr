@@ -259,7 +259,8 @@ function SubtitleTools() {
 type Autofix = { max_offset_s: number; max_ads: number; min_kept_pct: number; max_other_pct: number; use_audio: boolean; batch: number }
 type AutofixTest = { at: string; files: number; counts: { save: number; review: number; nothing: number; failed: number }
   reasons: [string, number][]; items: { item_id: number; file: string; verdict: string; reason: string }[] }
-type AutofixState = { settings: Autofix; paused: { at: string; why: string } | null; test: AutofixTest | null }
+type AutofixState = { settings: Autofix; paused: { at: string; why: string } | null; test: AutofixTest | null
+  saved: { id: number; item_id: number; created_at: string; message: string | null; ref: string; title: string; year?: number }[] }
 
 /** How the "Clean & sync subtitles" automation decides on its own, with a test run that saves nothing. */
 function AutofixLimits() {
@@ -270,6 +271,10 @@ function AutofixLimits() {
   const save = useMutation({ mutationFn: (v: Record<string, unknown>) => api('/settings', { method: 'PUT', json: v }), onSuccess: done })
   const test = useMutation({ mutationFn: (n: number) => api('/subtitles/autofix/test?limit=' + n, { method: 'POST' }) })
   const resume = useMutation({ mutationFn: () => api('/subtitles/autofix/resume', { method: 'POST' }), onSuccess: done })
+  const undo = useMutation({ mutationFn: (id: number) => api(`/subfix/${id}/undo`, { method: 'POST' }), onSuccess: done })
+  const undoAll = useMutation({ mutationFn: () => api('/subtitles/autofix/undo-all', { method: 'POST' }) })
+  const [showSaved, setShowSaved] = useState(false)
+  const [sure, setSure] = useState(false)
   const [showAll, setShowAll] = useState(false)
   const a = q.data?.settings
   if (!a) return null
@@ -321,6 +326,31 @@ function AutofixLimits() {
           className="rounded-md border border-amber-500/50 px-3 py-1.5 text-sm text-amber-200 hover:bg-amber-500/10">Test on {a.batch} subtitles</button>
         <span className="text-xs text-zinc-500">Runs everything except saving, and shows what would happen.</span>
       </div>
+      {(q.data?.saved.length ?? 0) > 0 && (
+        <div className="mt-4 border-t border-zinc-800 pt-3 text-sm">
+          <div className="flex flex-wrap items-center gap-3">
+            <button onClick={() => setShowSaved(!showSaved)} className="text-zinc-300 hover:text-amber-300">
+              Saved automatically: {q.data!.saved.length} file{q.data!.saved.length === 1 ? '' : 's'} {showSaved ? '▾' : '▸'}
+            </button>
+            {!sure ? <button onClick={() => setSure(true)} className="rounded-md border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:border-red-400/60">Undo all…</button>
+              : <span className="flex items-center gap-2 text-xs text-red-200">Put every original back?
+                  <button onClick={() => { undoAll.mutate(); setSure(false) }} className="rounded bg-red-500/80 px-2 py-1 font-medium text-zinc-950">Yes, undo all</button>
+                  <button onClick={() => setSure(false)} className="text-zinc-400">No</button></span>}
+          </div>
+          {showSaved && (
+            <div className="mt-2 max-h-72 space-y-0.5 overflow-auto text-xs">
+              {q.data!.saved.map((x) => (
+                <div key={x.id} className="grid grid-cols-[9rem_minmax(0,16rem)_minmax(0,1fr)_auto] items-center gap-3">
+                  <span className="text-zinc-500">{new Date(x.created_at).toLocaleString()}</span>
+                  <a href={`/item/${x.item_id}`} target="_blank" className="truncate text-zinc-300 hover:text-amber-300" title={x.ref}>{x.title}{x.year ? ` (${x.year})` : ''}</a>
+                  <span className="truncate text-zinc-500" title={x.message ?? ''}>{x.ref} · {x.message}</span>
+                  <button onClick={() => undo.mutate(x.id)} className="text-zinc-400 hover:text-amber-300">Undo</button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       {t && (
         <div className="mt-3 text-sm">
           <div className="text-xs text-zinc-500">Last test {new Date(t.at).toLocaleString()} · {t.files} subtitles</div>

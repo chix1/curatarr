@@ -108,7 +108,11 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
   can change the outcome and cached once per file in /config), or very
   clear audio alone. Every signal is measured the same way (where it fits best, how clearly that stands out, and
   whether another place fits almost as well), and ffsubsync's result is measured again before it counts. Signals
-  that disagree go to you; when nothing is clear, nothing changes. Text changes are judged by kind: removing
+  that disagree go to you; when nothing is clear, nothing changes. What a text tool removes or changes must also pass
+  Curatarr's own check (an ad by its ad patterns, or a short credit right next to one; a real hearing-impaired cue,
+  not a sentence in brackets; a small character fix), and anything else is put back and shown as kept, since
+  subcleaner can take ordinary lines that occur twice and cleanit removes translator's notes. Text changes are
+  judged by kind: removing
   hearing-impaired cues and ads is fine in any amount within guards (ads are few, most lines stay, a removed line
   must look like a cue), character fixes must be small, and only a few other changes are allowed. After saving the
   file is checked again and put back if it is off. A run that looks unusual pauses itself until you resume it, and

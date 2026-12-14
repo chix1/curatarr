@@ -17,6 +17,7 @@ import difflib
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import zipfile
@@ -281,6 +282,110 @@ def _cues(path: Path) -> list[tuple[float, float, str]]:
     return [(e.start / 1000, e.end / 1000, e.plaintext.strip()) for e in subs if not e.is_comment and e.plaintext.strip()]
 
 
+# ---------------------------------------------------------------- confirming what a tool did
+#
+# A tool's word is not enough. subcleaner treats any line that occurs more than once as suspect and
+# can take every copy of a short, ordinary line ("Så bra.") with a real ad; cleanit's hearing-impaired
+# rule removes anything in brackets, also a translator's note. So each line a tool removes or changes
+# must also pass Curatarr's own check, and the ones that don't are put back (and listed as kept).
+
+def _words(t: str) -> int:
+    return len(re.findall(r"\w+", t or ""))
+
+
+def _ad_ok(text: str, start: float, end_of_film: float, ad_times: list[float]) -> tuple[bool, str]:
+    from .subtitles import AD_RE
+    if AD_RE.search(text):
+        return True, ""
+    edge = start < 180 or start > end_of_film - 180
+    if edge and _words(text) <= 4 and any(abs(start - t) <= 30 for t in ad_times):
+        return True, ""              # a short credit (a name) right next to a confirmed ad
+    return False, "not an ad by Curatarr's check"
+
+
+def _hi_rest(text: str) -> str:
+    from .subtitles import HI_RE
+    return re.sub(r"[\s\-–—.,:;!?]+", " ", HI_RE.sub(" ", text or "")).strip()
+
+
+def _hi_removal_ok(text: str) -> tuple[bool, str]:
+    from .subtitles import HI_RE
+    if HI_RE.search(text or "") and _words(_hi_rest(text)) <= 1:
+        return True, ""
+    return False, "not a hearing-impaired cue (e.g. a translator's note)"
+
+
+def _hi_edit_ok(old: str, new: str) -> tuple[bool, str]:
+    import difflib
+    norm = lambda t: re.sub(r"[\s\-–—.,:;!?]+", " ", t or "").strip().lower()
+    if difflib.SequenceMatcher(None, norm(_hi_rest(old)), norm(new)).ratio() >= 0.9:
+        return True, ""
+    return False, "more than a hearing-impaired cue would go"
+
+
+def _ocr_edit_ok(old: str, new: str) -> tuple[bool, str]:
+    import difflib
+    if difflib.SequenceMatcher(None, old or "", new or "").ratio() >= 0.7:
+        return True, ""
+    return False, "more than a character fix"
+
+
+def reconcile(before: Path, after: Path, tool: str, what: str) -> list[dict]:
+    """Put back what Curatarr can't confirm in a tool's output file. Returns what was kept."""
+    import pysubs2
+    def load(p):
+        raw = p.read_bytes()
+        try:
+            return pysubs2.SSAFile.from_string(raw.decode("utf-8-sig"))
+        except UnicodeDecodeError:
+            return pysubs2.SSAFile.from_string(raw.decode("cp1252", "replace"))
+    b, a = load(before), load(after)
+    txt = lambda e: e.plaintext.strip()
+    used: set[int] = set()
+    removed, edited = [], []
+    for e in b:
+        if not txt(e):
+            continue
+        # The same line, possibly nudged in time (subcleaner evens out overlaps).
+        same = next((i for i, x in enumerate(a) if i not in used and txt(x) == txt(e) and abs(x.start - e.start) <= 1000), None)
+        if same is not None:
+            used.add(same)
+            continue
+        other = next((i for i, x in enumerate(a) if i not in used and abs(x.start - e.start) <= 100), None)
+        if other is not None:
+            used.add(other)
+            edited.append((e, a[other]))
+        else:
+            removed.append(e)
+    kept = []
+    end_of_film = max((e.end for e in b), default=0) / 1000
+    ad_times = [e.start / 1000 for e in removed if tool == "subcleaner" and _ad_ok(txt(e), e.start / 1000, end_of_film, [])[0]]
+    for e in removed:
+        if tool == "subcleaner":
+            ok, why = _ad_ok(txt(e), e.start / 1000, end_of_film, ad_times)
+        elif tool == "cleanit" and "Hearing" in what:
+            ok, why = _hi_removal_ok(txt(e))
+        else:
+            ok, why = False, "removed by a step that should only fix characters"
+        if not ok:
+            a.append(e.copy())
+            kept.append({"t": e.start / 1000, "text": txt(e), "why": why})
+    for e, x in edited:
+        if tool == "cleanit" and "Hearing" in what:
+            ok, why = _hi_edit_ok(txt(e), txt(x))
+        elif tool == "cleanit":
+            ok, why = _ocr_edit_ok(txt(e), txt(x))
+        else:
+            ok, why = True, ""
+        if not ok:
+            x.text = e.text
+            kept.append({"t": e.start / 1000, "text": txt(e), "why": why})
+    if kept:
+        a.sort()
+        a.save(str(after), format_="srt", encoding="utf-8")
+    return sorted(kept, key=lambda k: k["t"])
+
+
 def diff_cues(before: list, after: list, limit: int = 400) -> list[dict]:
     """Lines that differ between two versions, matched by text so renumbering doesn't count."""
     a = [c[2] for c in before]
@@ -443,9 +548,10 @@ async def propose(job: jobs.Job, sub_id: int) -> str:
         if code != 0 or not nxt.exists():
             steps.append({"tool": tool, "what": what, "error": out[-400:]})
             return
+        kept = reconcile(current, nxt, tool, what)
         after = _cues(nxt)
         ch = diff_cues(before, after)
-        steps.append({"tool": tool, "what": what, "changed": len(ch), "changes": ch[:200]})
+        steps.append({"tool": tool, "what": what, "changed": len(ch), "changes": ch[:200], "kept": kept[:200]})
         current = nxt
 
     await job.set_total(4)

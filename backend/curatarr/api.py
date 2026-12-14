@@ -1161,7 +1161,13 @@ async def subtitle_autofix():
 async def subtitle_autofix_state():
     from . import subauto
     return {"settings": await subauto._settings(), "paused": await subauto.paused(),
-            "test": await db.get_setting("subtitle_autofix_dryrun")}
+            "test": await db.get_setting("subtitle_autofix_dryrun"), "saved": await subauto.saved_automatically()}
+
+
+@router.post("/subtitles/autofix/undo-all")
+async def subtitle_autofix_undo_all():
+    from . import subauto
+    return {"job_id": await jobs.start("subauto", "Undo every automatic Clean & sync save", subauto.undo_all)}
 
 
 @router.post("/subtitles/autofix/test")

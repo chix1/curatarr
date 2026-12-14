@@ -423,6 +423,7 @@ function Proposal({ fx, labUrl, busy, onAction, onRedo, onTiming }:
                     : <span>{st.note ?? `in sync with the ${st.reference}`}{st.offset && !st.verdict ? ` (${st.offset} s)` : ''}</span>}
                 </span>)
               : `${st.changed ?? 0} line${st.changed === 1 ? '' : 's'}`}
+            {st.kept && st.kept.length > 0 && <span className="text-sky-300"> · kept {st.kept.length}</span>}
           </span>
         ))}
       </div>
@@ -434,6 +435,17 @@ function Proposal({ fx, labUrl, busy, onAction, onRedo, onTiming }:
             className="rounded border border-sky-500/50 px-2 py-1 text-sky-100 hover:bg-sky-500/15">This one</button>
           <button onClick={() => onTiming('other')} disabled={busy} title="Remember the other file's timing and sync this one to it"
             className="rounded border border-sky-500/50 px-2 py-1 text-sky-100 hover:bg-sky-500/15">The other one</button>
+        </div>
+      )}
+      {fx.steps.some((st) => st.kept?.length) && (
+        <div className="mt-2 space-y-0.5 text-xs">
+          <div className="text-zinc-500">Kept – the tool wanted to remove or change these, but Curatarr's own check doesn't agree:</div>
+          {fx.steps.flatMap((st) => (st.kept ?? []).map((k, i) => (
+            <div key={`${st.tool}${st.what}${i}`} className="grid grid-cols-[4rem_minmax(0,1fr)] gap-3">
+              <span className="font-mono text-zinc-500">{fmtTime(k.t)}</span>
+              <span className="text-zinc-300">{k.text} <span className="text-sky-300/80">kept ({st.tool}: {k.why})</span></span>
+            </div>
+          )))}
         </div>
       )}
       {fx.changes.length > 0 && (
