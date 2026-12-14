@@ -58,7 +58,9 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
 ## Roadmap
 
 - [x] **Unmatched**: Plex compared with Radarr/Sonarr and the disk by id and by file; wrong matches,
-  merged files, unmatched titles, downloads missing in Plex, unmanaged folders, duplicates
+  merged files, unmatched titles, downloads missing in Plex, unmanaged folders, duplicates. "Match to
+  Radarr/Sonarr" searches Plex by the Arr's TMDB/IMDb/TVDB id, takes only a sure result with the right year and
+  checks afterwards that Plex carries the id; "Match all" does it for every wrong match
 - [x] **Choose Plex libraries** to curate; left-out libraries are still used to avoid false "missing"
 - [x] **1. Foundation**: Docker, connections, Plex import, Radarr/Sonarr linking, ffprobe scan, library grid,
   detail pages, live activity log
@@ -66,8 +68,11 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
   Fix match from the detail page and from Unmatched; "Missing metadata" filter
 - [x] **Jobs** can be paused, resumed and stopped; **Automations** run any job on an interval, daily or weekly;
   a **Calendar** shows planned runs and past jobs, with details, run now and edit
-- [x] **Fixes**: write missing colour info (BT.709/BT.601) into 8-bit SDR MKV files with mkvpropedit, verify it
-  reads back (undo otherwise), then let Plex analyze the file. Hard-linked files are skipped until
+- [x] **Fixes**: write missing colour info into MKV files with mkvpropedit, verify it reads back (undo otherwise),
+  then let Plex analyze the file. 8-bit is SDR (BT.709/BT.601); for 10-bit the first frames decide: HDR10 gets
+  BT.2020/PQ with its mastering display and light levels, HLG gets BT.2020/HLG, no HDR metadata gets BT.709. When
+  the video stream overrides the header (common with x265), a lossless remux rewrites only the colour fields of
+  the stream's parameter sets (ffmpeg's hevc/h264/av1_metadata), checked before it replaces the original. Hard-linked files are skipped until
   qbit_manage has removed the torrent (webhook) or the daily hard-link check sees it.
 - [x] **Muxarr**: run it on one title from Curatarr and follow it to the end; schedule "process everything"
 - [x] **Media info** per file in sections (general, video, HDR & colour, audio, subtitles) with a list of
@@ -125,7 +130,8 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
   unmonitored, or unmonitored with the files deleted, by Radarr/Sonarr, optionally with an import list exclusion; a
   limit per run, titles you keep and titles locked as final are never touched, and every action is in the history
 - [x] **Subtitle problems under Fixes**: Muxarr failures (with its log), missing languages (Bazarr search),
-  poor subtitles (Clean & sync, Bazarr search), unreadable ones, proposals, extra files and embedded tracks to remove
+  poor subtitles (Clean & sync, Bazarr search; "Search all" for a whole list, where a poor file is copied aside
+  and put back if Bazarr's new one scores lower), unreadable ones, proposals, extra files and embedded tracks to remove
 - [x] **Languages you don't keep**: Muxarr removes embedded subtitle and audio tracks by its own profile (queued
   nightly); afterwards Curatarr reads those files again (tracks and subtitles) and has Plex analyze and refresh them.
   External subtitle files in other languages are removed nightly (by the language code in the file name)
@@ -144,8 +150,9 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
 - [x] **Translation** with Lingarr: where a language is missing or scores below 75 and the English is approved.
   Started by hand per title after seeing how many lines and characters go to the paid service; sent the way Bazarr
   does (`/api/translate/content`), timings kept, and the result is a proposal to check in the lab before saving
-- [ ] **Deep HDR read** for HDR files only: HDR10+ dynamic metadata, MaxCLL/MaxFALL, mastering display,
-  Dolby Vision FEL/MEL and CM version
+- [x] **HDR details** from the first frames of 10-bit/HDR files: HDR10 mastering display and MaxCLL/MaxFALL,
+  HDR10+ dynamic metadata, Dolby Vision RPUs and profile, the transfer the frames carry; shown in media info
+- [ ] **Dolby Vision FEL/MEL and CM version** (needs dovi_tool)
 - [ ] **3. Subtitles via Bazarr**: search and pick manually, download missing, sync, Bazarr mods for
   clean-up, a manual editor, and a sync check with the video
 - [ ] **4. Replace files**: Radarr/Sonarr interactive search inside Curatarr

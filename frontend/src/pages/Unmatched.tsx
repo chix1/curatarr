@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { EyeOff, ExternalLink, RotateCcw, RefreshCcw, Folder, CheckCircle2, Wand2 } from 'lucide-react'
+import { EyeOff, ExternalLink, RotateCcw, RefreshCcw, Folder, CheckCircle2, Wand2, Search } from 'lucide-react'
 import clsx from 'clsx'
 import { api, imageUrl } from '../lib/api'
 import { Badge } from '../components/Badges'
@@ -27,6 +27,7 @@ export default function Unmatched() {
   const active = params.get('c') ?? data?.categories.find((c) => c.count)?.id ?? 'wrong_match'
   const rows = (data?.findings ?? []).filter((f) => f.category === active)
   const total = data?.categories.reduce((n, c) => n + c.count, 0) ?? 0
+  const fixAll = useMutation({ mutationFn: () => api(`/unmatched/fix-wrong?kind=${kind}`, { method: 'POST' }) })
   const set = (patch: Record<string, string | null>) => {
     const next = new URLSearchParams(params)
     for (const [k, v] of Object.entries(patch)) v ? next.set(k, v) : next.delete(k)
@@ -74,6 +75,16 @@ export default function Unmatched() {
           <div className="flex items-center gap-2 text-emerald-400"><CheckCircle2 size={18} />Everything matches.</div>
         )}
         {!isLoading && total > 0 && rows.length === 0 && <p className="text-sm text-zinc-500">Nothing in this category.</p>}
+        {active === 'wrong_match' && rows.some((f) => !f.ignored && f.plex && f.arr) && (
+          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-sm">
+            <span className="text-zinc-300">Match every one of these in Plex to the title {kind === 'movie' ? 'Radarr' : 'Sonarr'} has (by its {kind === 'movie' ? 'TMDB/IMDb' : 'TVDB'} id).
+              Only sure matches are made; the rest are listed in Activity.</span>
+            <button onClick={() => fixAll.mutate()} disabled={fixAll.isPending || fixAll.isSuccess}
+              className="ml-auto rounded-lg bg-amber-500 px-3 py-1.5 text-sm font-medium text-zinc-950 hover:bg-amber-400 disabled:opacity-60">
+              {fixAll.isSuccess ? 'Started – see Activity' : `Match all ${rows.filter((f) => !f.ignored && f.plex && f.arr).length} to ${kind === 'movie' ? 'Radarr' : 'Sonarr'}`}
+            </button>
+          </div>
+        )}
         {rows.map((f) => <Row key={f.key} f={f} data={data!} kind={kind} />)}
       </div>
     </div>
@@ -84,6 +95,11 @@ function Row({ f, data, kind }: { f: Finding; data: Result; kind: 'movie' | 'sho
   const ignore = useMutation({ mutationFn: () => api('/unmatched/ignore', { method: 'POST', json: { key: f.key, ignored: !f.ignored, title: f.title } }) })
   const refresh = useMutation({ mutationFn: () => api(`/items/${f.plex!.id}/plex-refresh`, { method: 'POST' }) })
   const [fixing, setFixing] = useState(false)
+  const toArr = useMutation({
+    mutationFn: () => api<{ name: string; year?: number }>(`/items/${f.plex!.id}/match-arr`, { method: 'POST',
+      json: { tmdb: f.arr!.tmdb, imdb: f.arr!.imdb, tvdb: f.arr!.tvdb, title: f.arr!.title, year: f.arr!.year } }),
+  })
+  const arrName = f.arr_kind === 'sonarr' || kind === 'show' ? 'Sonarr' : 'Radarr'
   const idKey = kind === 'movie' ? 'tmdb' : 'tvdb'
   const conflict = !!(f.plex?.[idKey] && f.arr?.[idKey] && f.plex[idKey] !== f.arr[idKey])
   const plexLink = f.plex && data.plex_url && data.machine_id
@@ -110,9 +126,17 @@ function Row({ f, data, kind }: { f: Finding; data: Result; kind: 'movie' | 'sho
       <div className="flex shrink-0 flex-col items-end gap-1.5 text-sm">
         {plexLink && <a href={plexLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-zinc-300 hover:text-amber-400">Open in Plex<ExternalLink size={13} /></a>}
         {arrLink && <a href={arrLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-zinc-300 hover:text-amber-400">Open in {f.arr_kind === 'radarr' ? 'Radarr' : 'Sonarr'}<ExternalLink size={13} /></a>}
+        {f.plex && f.arr && ['wrong_match', 'plex_unmatched', 'merged'].includes(f.category) && (
+          toArr.isSuccess ? <span className="text-xs text-emerald-300">Matched to {toArr.data?.name} {toArr.data?.year ?? ''}</span>
+            : <button onClick={() => toArr.mutate()} disabled={toArr.isPending} title={`Match it in Plex to the title ${arrName} has, by its id`}
+              className="inline-flex items-center gap-1 font-medium text-amber-400 hover:text-amber-300">
+              <Wand2 size={13} className={clsx(toArr.isPending && 'animate-pulse')} />Match to {arrName}
+            </button>
+        )}
+        {toArr.isError && <span className="max-w-[16rem] text-right text-xs text-red-300">{(toArr.error as Error).message}</span>}
         {f.plex && ['wrong_match', 'plex_unmatched', 'merged', 'duplicate'].includes(f.category) && (
-          <button onClick={() => setFixing(true)} className="inline-flex items-center gap-1 font-medium text-amber-400 hover:text-amber-300">
-            <Wand2 size={13} />Fix match
+          <button onClick={() => setFixing(true)} className="inline-flex items-center gap-1 text-zinc-400 hover:text-zinc-100">
+            <Search size={13} />{f.arr ? 'Search…' : 'Fix match'}
           </button>
         )}
         {fixing && f.plex && <FixMatch itemId={f.plex.id!} title={f.plex.title ?? ''} onClose={() => setFixing(false)} />}

@@ -91,7 +91,7 @@ async def muxarr_failed() -> list[dict]:
     return out
 
 
-async def overview(kind: str | None = None) -> dict:
+async def overview(kind: str | None = None, lang: str | None = None) -> dict:
     from . import subauto, subclean, subembed
     counts = {}
     items: list = []
@@ -129,4 +129,78 @@ async def overview(kind: str | None = None) -> dict:
         items = [{"id": t["id"], "poster_id": t["id"], "name": _title(t),
                   "detail": "; ".join(f"{f['file']}: " + ", ".join(x["language"].upper() for x in f["tracks"])
                                       + ("" if f["ready"] else f" ({f['why_not'].lower()})") for f in t["files"])} for t in em["titles"]]
-    return {"counts": counts, "items": items[:500], "total": len(items), "paused": await subauto.paused()}
+    if lang and kind in ("missing", "poor"):
+        items = [r for r in items if lang in (r.get("languages") or [])]
+        items = [{**r, "languages": [lang], **({"detail": f"No {lang.upper()} subtitle"} if kind == "missing" else {})} for r in items]
+    return {"counts": counts, "items": items[:500], "total": len(items), "paused": await subauto.paused(), "lang": lang}
+
+
+class _Quiet:
+    def __init__(self, job):
+        self._job = job
+        self.id = job.id
+        self.stop_requested = False
+
+    async def set_total(self, *a, **k): pass
+    async def advance(self, *a, **k): await self._job.checkpoint()
+    async def message(self, *a, **k): pass
+    async def checkpoint(self): await self._job.checkpoint()
+    async def log(self, *a, **k): await self._job.log(*a, **k)
+
+
+async def bazarr_all(job, kind: str, lang: str | None = None) -> str:
+    """Let Bazarr search for every title in the Language missing or Poor subtitle list.
+    For a poor subtitle the current file is copied aside first; if Bazarr's new one scores lower
+    than before, the old one is put back. Bazarr's own minimum score decides whether anything
+    is downloaded at all."""
+    import shutil
+    from pathlib import Path
+    from . import bazarr, subfix, subtitles
+    rows = (await overview(kind, lang))["items"]
+    pairs = [(r["id"], l) for r in rows if r.get("id") for l in (r.get("languages") or [])]
+    await job.set_total(len(pairs))
+    got = kept_old = none = failed = 0
+    backup_dir = subfix._config() / "backup" / "bazarr"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    for item_id, l in pairs:
+        await job.checkpoint()
+        item = await db.fetchone(ITEM_SQL + " WHERE i.id=?", (item_id,))
+        name = _title(item) if item else str(item_id)
+        await job.message(f"{name} – asking Bazarr for {l.upper()}")
+        before = await db.fetchone("SELECT * FROM subtitle WHERE item_id=? AND language=? AND status='ok' ORDER BY score DESC LIMIT 1",
+                                   (item_id, l))
+        saved = None
+        try:
+            if before and before["kind"] == "external":
+                src, _ = await subfix._source(before)
+                saved = backup_dir / f"{before['id']}-{Path(src).name}"
+                shutil.copy2(src, saved)
+            res = await bazarr.auto_search(item_id, l)
+        except Exception as e:  # noqa: BLE001
+            failed += 1
+            await job.log("bazarr", f"{name}: {e}", level="warning", item_id=item_id)
+            await job.advance(message=name)
+            continue
+        if not res.get("replaced"):
+            if saved:
+                saved.unlink(missing_ok=True)       # nothing changed: no copy needed
+            none += 1
+            await job.advance(message=name)
+            continue
+        await subtitles.analyse(_Quiet(job), item_id=item_id)
+        after = await db.fetchone("SELECT * FROM subtitle WHERE item_id=? AND language=? AND status='ok' ORDER BY score DESC LIMIT 1",
+                                  (item_id, l))
+        if before and saved and after and (after["score"] or 0) < (before["score"] or 0):
+            src, _ = await subfix._source(before)
+            shutil.copy2(saved, src)
+            await subtitles.analyse(_Quiet(job), item_id=item_id)
+            kept_old += 1
+            await job.log("bazarr", f"{name}: Bazarr's new {l.upper()} subtitle scored {after['score']}, lower than "
+                          f"the old {before['score']}; the old one is back", level="warning", item_id=item_id)
+        else:
+            got += 1
+            await job.log("bazarr", f"{name}: new {l.upper()} subtitle from Bazarr"
+                          + (f" ({before['score']} → {after['score']})" if before and after else ""), level="success", item_id=item_id)
+        await job.advance(message=name)
+    return (f"Bazarr: {got} better subtitles, {none} with nothing above Bazarr's minimum score"
+            + (f", {kept_old} kept the old one" if kept_old else "") + (f", {failed} failed" if failed else ""))

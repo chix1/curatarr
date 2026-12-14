@@ -136,6 +136,10 @@ async def search_matches(item_id: int, title=None, year=None) -> list[dict]:
     else:
         arr, _ = await _arr_record(item)
         if arr:
+            if item["kind"] == "movie" and arr.get("tmdbId"):
+                queries.append((f"tmdb-{arr['tmdbId']}", None))
+            if item["kind"] == "show" and arr.get("tvdbId"):
+                queries.append((f"tvdb-{arr['tvdbId']}", None))
             if arr.get("imdbId"):
                 queries.append((f"imdb-{arr['imdbId']}", None))
             queries.append((arr.get("title"), arr.get("year")))
@@ -155,6 +159,58 @@ async def search_matches(item_id: int, title=None, year=None) -> list[dict]:
                             "query": t})
     await events.log("plex", f"Searched Plex for matches for “{item['title']}”: {len(results)} found", item_id=item_id)
     return results
+
+
+def _id_queries(kind: str, ids: dict) -> list[str]:
+    order = ("tmdb", "imdb") if kind == "movie" else ("tvdb", "tmdb", "imdb")
+    return [f"{k}-{ids[k]}" for k in order if ids.get(k)]
+
+
+async def match_to_arr(item_id: int, ids: dict, follow: bool = True) -> dict:
+    """Match the Plex item to the title Radarr/Sonarr has: search Plex by the Arr's ids and take a
+    result only when Plex is sure (score 90+) and the year agrees. ids: tmdb, imdb, tvdb, title, year."""
+    item, plex = await _item(item_id)
+    pick, query = None, None
+    for q in _id_queries(item["kind"], ids):
+        try:
+            found = await plex.matches(item["plex_key"], title=q)
+        except ServiceError:
+            continue
+        for r in found:
+            year_ok = not ids.get("year") or not r.get("year") or abs(int(r["year"]) - int(ids["year"])) <= 1
+            if (r.get("score") or 0) >= 90 and year_ok:
+                pick, query = r, q
+                break
+        if pick:
+            break
+    if not pick:
+        raise LookupError(f"Plex found no sure match for {ids.get('title') or item['title']} "
+                          f"({', '.join(_id_queries(item['kind'], ids)) or 'no ids'}); use Search to pick by hand")
+    await plex.fix_match(item["plex_key"], pick["guid"], pick.get("name"), pick.get("year"), item_id=item_id,
+                         describe=f"Plex: match “{item['title']}” to “{pick.get('name')}” ({pick.get('year') or '?'}) by {query}")
+    if follow:
+        asyncio.create_task(_verify_match(item_id, item["plex_key"], ids, relink=True))
+    return {"ok": True, "name": pick.get("name"), "year": pick.get("year"), "by": query}
+
+
+async def _verify_match(item_id: int, plex_key: str, ids: dict, relink: bool) -> bool:
+    """After Plex has refreshed: does the item now carry the Arr's id?"""
+    for delay in (5, 20):
+        await asyncio.sleep(delay)
+        await library.refresh_plex_item(plex_key)
+    after = await db.fetchone("SELECT title, year, tmdb_id, imdb_id, tvdb_id, kind FROM item WHERE id=?", (item_id,))
+    key = "tmdb" if after and after["kind"] == "movie" else "tvdb"
+    ok = bool(after and ids.get(key) and str(after[f"{key}_id"]) == str(ids[key]))
+    if after:
+        await events.log("plex", (f"Matched to {ids.get('title') or after['title']}: “{after['title']}” ({after['year']}), "
+                                  f"{key.upper()} {after[f'{key}_id']}") if ok else
+                         (f"Plex matched “{after['title']}” but it carries {key.upper()} {after[f'{key}_id'] or '–'}, "
+                          f"not {ids.get(key)}; check it with Search"),
+                         level="success" if ok else "warning", item_id=item_id)
+    if relink:
+        from . import jobs
+        await jobs.start("link", "Link Radarr/Sonarr", library.link_job)
+    return ok
 
 
 async def apply_match(item_id: int, guid: str, name: str, year=None) -> dict:

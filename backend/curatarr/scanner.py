@@ -30,6 +30,119 @@ async def ffprobe(path: str) -> dict:
     return json.loads(out)
 
 
+def _ratio(v):
+    """'13250/50000' → 0.265; numbers pass through."""
+    try:
+        if isinstance(v, str) and "/" in v:
+            a, b = v.split("/")
+            return float(a) / float(b) if float(b) else None
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+async def deep_hdr(path: str) -> dict:
+    """Read the first few frames for what the stream header doesn't show: HDR10's mastering display
+    and light levels, HDR10+ dynamic metadata, Dolby Vision RPUs, and the transfer the frames carry.
+    Only a handful of frames at the start are read, so it is quick even for a large remux."""
+    proc = await asyncio.create_subprocess_exec(
+        "ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals", "%+#8", "-show_frames",
+        "-show_entries", "frame=color_transfer,color_primaries,color_space,side_data_list", "-print_format", "json", path,
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=120)
+    except asyncio.TimeoutError:
+        proc.kill()
+        return {"read": False, "error": "timed out"}
+    if proc.returncode != 0:
+        return {"read": False, "error": err.decode(errors="replace").strip()[:200]}
+    frames = json.loads(out or b"{}").get("frames") or []
+    d = {"read": True, "frames": len(frames), "transfer": None, "primaries": None, "matrix": None,
+         "mastering": None, "light": None, "hdr10plus": False, "dv_rpu": False}
+    for f in frames:
+        d["transfer"] = d["transfer"] or _known(f.get("color_transfer"))
+        d["primaries"] = d["primaries"] or _known(f.get("color_primaries"))
+        d["matrix"] = d["matrix"] or _known(f.get("color_space"))
+        for sd in f.get("side_data_list") or []:
+            t = sd.get("side_data_type") or ""
+            if t.startswith("Mastering display") and not d["mastering"]:
+                m = {k: _ratio(sd.get(k)) for k in ("red_x", "red_y", "green_x", "green_y", "blue_x", "blue_y",
+                                                     "white_point_x", "white_point_y", "min_luminance", "max_luminance")}
+                d["mastering"] = m if any(v for v in m.values()) else None
+            elif t.startswith("Content light level") and not d["light"]:
+                d["light"] = {"max_cll": sd.get("max_content"), "max_fall": sd.get("max_average")}
+            elif "2094-40" in t or "HDR10+" in t:
+                d["hdr10plus"] = True
+            elif "Dolby Vision" in t and ("RPU" in t or "Metadata" in t):
+                d["dv_rpu"] = True
+    return d
+
+
+def needs_deep(video: dict | None) -> bool:
+    """10-bit or more, or any HDR sign: worth reading the first frames."""
+    if not video:
+        return False
+    return ((video.get("bits") or 8) > 8 or video.get("dv_profile") is not None
+            or video.get("color_transfer") in ("smpte2084", "arib-std-b67"))
+
+
+async def add_deep(video: dict, local: str) -> None:
+    deep = await deep_hdr(local)
+    video["deep"] = deep
+    if deep.get("read"):
+        video["hdr10plus"] = bool(deep.get("hdr10plus"))
+        video.pop("dynamic_range", None)        # decided again with what the frames showed
+        video.pop("hdr", None)
+
+
+async def read_hdr_details(job) -> str:
+    """Files read before the HDR details were: read the first frames of each 10-bit/HDR file."""
+    rows = [r for r in await db.fetchall("SELECT * FROM media_file WHERE probe_status='ok' AND local_path IS NOT NULL")
+            if (v := json.loads(r["video"] or "{}")) and needs_deep(v) and not (v.get("deep") or {}).get("read")]
+    await job.set_total(len(rows))
+    found: dict[str, int] = {}
+    failed = 0
+    for r in rows:
+        await job.checkpoint()
+        video = json.loads(r["video"] or "{}")
+        if not Path(r["local_path"]).exists():
+            failed += 1
+            await job.advance()
+            continue
+        await add_deep(video, r["local_path"])
+        if not video["deep"].get("read"):
+            failed += 1
+        await store(r["id"], local=r["local_path"], size=r["size"], mtime=r["mtime"], container=r["container"],
+                    duration=r["duration"], video=video, audio=json.loads(r["audio"] or "[]"),
+                    subtitles=json.loads(r["subtitles"] or "[]"), sidecars=json.loads(r["sidecars"] or "[]"),
+                    nlink=r.get("nlink"), source=r["source"])
+        await db.commit()
+        for f in video.get("hdr_formats") or ["SDR"]:
+            found[f] = found.get(f, 0) + 1
+        events.item_changed(r["item_id"])
+        await job.advance(message=Path(r["local_path"]).name)
+    events.library_changed()
+    return (f"HDR details read for {len(rows) - failed} files: " + (", ".join(f"{n} {k}" for k, n in sorted(found.items(), key=lambda x: -x[1])) or "none")
+            + (f"; {failed} couldn't be read" if failed else ""))
+
+
+def hdr_formats(video: dict) -> list[str]:
+    """Every HDR format the file carries, for display: e.g. ['Dolby Vision 8.1', 'HDR10+', 'HDR10']."""
+    deep = video.get("deep") or {}
+    out = []
+    if video.get("dv_profile") is not None or deep.get("dv_rpu"):
+        p, c = video.get("dv_profile"), video.get("dv_compat")
+        out.append("Dolby Vision" if p is None else f"Dolby Vision {p}" + (f".{c}" if c not in (None, 0) else ""))
+    if deep.get("hdr10plus"):
+        out.append("HDR10+")
+    pq = (video.get("color_transfer") or deep.get("transfer")) == "smpte2084"
+    if pq or deep.get("mastering") or deep.get("light"):
+        out.append("HDR10")
+    if (video.get("color_transfer") or deep.get("transfer")) == "arib-std-b67":
+        out.append("HLG")
+    return out
+
+
 def _dovi(stream: dict):
     for sd in stream.get("side_data_list", []) or []:
         if "DOVI" in sd.get("side_data_type", "") or "Dolby Vision" in sd.get("side_data_type", ""):
@@ -166,6 +279,8 @@ async def probe_file(row: dict, mappings, *, force=False, job_id=None) -> str:
         return "unchanged"
     try:
         info = parse_probe(await ffprobe(local))
+        if needs_deep(info["video"]):
+            await add_deep(info["video"], local)
     except Exception as exc:  # noqa: BLE001
         await db.execute_nocommit("UPDATE media_file SET local_path=?, probe_status='error', probe_error=?, "
                          "probed_at=datetime('now') WHERE id=?", (local, str(exc), row["id"]))
@@ -194,6 +309,8 @@ async def store(file_id, *, local, size, mtime, container, duration, video, audi
         if old and old["source"] == "plex" and _signature(json.loads(old["audio"] or "[]"), json.loads(old["subtitles"] or "[]")) \
                 != _signature(audio, subtitles):
             plex_stale.add(old["item_id"])
+    if video:
+        video["hdr_formats"] = hdr_formats(video)
     standards.normalise(video, audio, subtitles, sidecars)
     d = standards.derived_columns(video, audio, subtitles, sidecars)
     await db.execute_nocommit(

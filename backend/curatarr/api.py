@@ -691,6 +691,21 @@ async def get_matches(item_id: int, title: str | None = None, year: int | None =
     return await _guarded(metadata.search_matches(item_id, title, year))
 
 
+@router.post("/items/{item_id}/match-arr")
+async def post_match_arr(item_id: int, body: dict = Body()):
+    from . import metadata
+    return await _guarded(metadata.match_to_arr(item_id, body))
+
+
+@router.post("/unmatched/fix-wrong")
+async def unmatched_fix_wrong(kind: str = "movie"):
+    from . import unmatched as um
+    if kind not in ("movie", "show"):
+        raise HTTPException(422, "kind must be movie or show")
+    return {"job_id": await jobs.start("plex-match", f"Match wrong {'movies' if kind == 'movie' else 'series'} to "
+                                       f"{'Radarr' if kind == 'movie' else 'Sonarr'}", lambda job: um.fix_all_wrong(job, kind))}
+
+
 @router.post("/items/{item_id}/match")
 async def post_match(item_id: int, body: dict = Body()):
     from . import metadata
@@ -773,9 +788,27 @@ async def cleanup_history():
 
 
 @router.get("/fixes/subtitles")
-async def fixes_subtitles(kind: str | None = None):
+async def fixes_subtitles(kind: str | None = None, lang: str | None = None):
     from . import subproblems
-    return await subproblems.overview(kind)
+    return await subproblems.overview(kind, lang)
+
+
+@router.post("/fixes/subtitles/bazarr")
+async def fixes_subtitles_bazarr(kind: str, lang: str | None = None):
+    from . import subproblems
+    if kind not in ("missing", "poor"):
+        raise HTTPException(422, "kind must be missing or poor")
+    what = "missing" if kind == "missing" else "poor"
+    return {"job_id": await jobs.start("bazarr-batch", f"Search Bazarr for every {what} {(lang or '').upper()} subtitle".replace("  ", " "),
+                                       lambda job: subproblems.bazarr_all(job, kind, lang))}
+
+
+@router.post("/fixes/color/remux")
+async def fixes_color_remux(body: dict = Body()):
+    from . import fixes
+    ids = body.get("file_ids")
+    title = f"Colour remux of {len(ids)} file{'s' if len(ids) != 1 else ''}" if ids else "Colour remux of every file that needs it"
+    return {"job_id": await jobs.start("fix:color", title, lambda job: fixes.remux_color(job, ids))}
 
 
 @router.post("/fixes/color/apply")

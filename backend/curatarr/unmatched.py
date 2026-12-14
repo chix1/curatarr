@@ -195,3 +195,39 @@ async def summary(kind: str, include_ignored=False):
             "machine_id": await db.get_setting("plex_machine_id"),
             "plex_url": (await db.fetchone("SELECT url FROM connection WHERE kind='plex' AND enabled=1 ORDER BY id")
                          or {}).get("url")}
+
+
+async def fix_all_wrong(job, kind: str) -> str:
+    """Match every wrong match (not ignored) to the title Radarr/Sonarr has."""
+    import asyncio
+    from . import library, metadata
+    ignored = {r["key"] for r in await db.fetchall("SELECT key FROM unmatched_ignore")}
+    todo = [f for f in await compute(kind) if f["category"] == "wrong_match" and f["key"] not in ignored and f["plex"] and f["arr"]]
+    await job.set_total(len(todo))
+    done, failed, sent = 0, 0, []
+    for f in todo:
+        await job.checkpoint()
+        a = f["arr"]
+        ids = {"tmdb": a["tmdb"], "imdb": a["imdb"], "tvdb": a["tvdb"], "title": a["title"], "year": a["year"]}
+        try:
+            await metadata.match_to_arr(f["plex"]["id"], ids, follow=False)
+            sent.append((f["plex"]["id"], f["plex"]["key"], ids))
+        except Exception as e:  # noqa: BLE001
+            failed += 1
+            await job.log("plex", f"{a['title']}: {e}", level="warning", item_id=f["plex"]["id"])
+        await job.advance(message=a["title"])
+        await asyncio.sleep(1)                   # give Plex a moment between matches
+    if sent:
+        await job.message("waiting for Plex to fetch the new metadata")
+        await asyncio.sleep(20)
+        for item_id, key, ids in sent:
+            await library.refresh_plex_item(key)
+            after = await db.fetchone("SELECT tmdb_id, tvdb_id FROM item WHERE id=?", (item_id,))
+            k = "tmdb" if kind == "movie" else "tvdb"
+            if after and ids.get(k) and str(after[f"{k}_id"]) == str(ids[k]):
+                done += 1
+            else:
+                failed += 1
+                await job.log("plex", f"{ids['title']}: Plex didn't take the new match yet; check it with Search", level="warning", item_id=item_id)
+        await library.link_job(job)
+    return f"Matched {done} of {len(todo)} to {'Radarr' if kind == 'movie' else 'Sonarr'}" + (f", {failed} need a look" if failed else "")

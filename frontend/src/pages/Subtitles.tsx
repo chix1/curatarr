@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import clsx from 'clsx'
 import { Captions, Play, Search } from 'lucide-react'
@@ -10,6 +10,7 @@ import { CleanupList, EmbeddedList } from '../components/SubtitleCleanup'
 import { ReviewProposals, TranslateList } from '../components/SubtitleReview'
 
 export default function Subtitles() {
+  const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const band = params.get('band') ?? 'yellow,orange,red'
   const approvedOnly = params.get('approved') === '1'
@@ -68,7 +69,8 @@ export default function Subtitles() {
         <Tile label="To review (below 90)" value={review} tone="warn" active={band === 'yellow,orange,red' && !auto && !issue && !approvedOnly && !special} onClick={() => set({ band: null, auto: null, issue: null, approved: null })} />
         <Tile label="Approved" value={o?.approved} tone="good" active={approvedOnly && !special} onClick={() => set({ approved: '1', band: ALL, auto: null, issue: null })} />
         {Object.entries(o?.missing ?? {}).map(([l, n]) => (
-          <Tile key={l} label={`Missing ${l.toUpperCase()}`} value={n} tone={n ? 'bad' : 'good'} />
+          <Tile key={l} label={`Missing ${l.toUpperCase()}`} value={n} tone={n ? 'bad' : 'good'}
+            onClick={n ? () => navigate(`/fixes?sub=missing&lang=${l}`) : undefined} />
         ))}
         <Tile label="Proposals to review" value={reviewQ.data?.proposals.length} tone={reviewQ.data?.proposals.length ? 'warn' : 'good'}
           hint={reviewQ.data?.auto_saved ? `${reviewQ.data.auto_saved} auto-saved` : undefined}

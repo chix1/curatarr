@@ -135,7 +135,8 @@ def normalise(video, audio, subtitles, sidecars=None):
         video["codec_name"] = video_codec(video.get("codec"))
         video["resolution"] = resolution(video.get("width"), video.get("height"))
         video["dynamic_range"] = video.get("dynamic_range") or dynamic_range(
-            transfer=video.get("color_transfer"), dv=bool(video.get("dv_profile") is not None or (video.get("hdr") or "").startswith("Dolby")),
+            transfer=video.get("color_transfer"), dv=bool(video.get("dv_profile") is not None or (video.get("hdr") or "").startswith("Dolby")
+                   or (video.get("deep") or {}).get("dv_rpu")),
             dv_compat=video.get("dv_compat"), hdr10plus=bool(video.get("hdr10plus")))
         video["hdr"] = None if video["dynamic_range"] == "SDR" else video["dynamic_range"]
     for a in audio or []:

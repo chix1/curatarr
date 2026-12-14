@@ -118,7 +118,12 @@ export default function MediaInfo({ file, languages, itemId }: { file: any; lang
         <Card title="HDR & colour" right={v.dynamic_range && <Badge tone={v.dynamic_range === 'SDR' ? 'neutral' : 'warn'}>{v.dynamic_range}</Badge>}>
           <KV items={[
             ['Dynamic range', v.dynamic_range],
-            ...(dv ? [['Dolby Vision', dv] as [string, ReactNode]] : []),
+            ...(v.hdr_formats?.length ? [['HDR formats', v.hdr_formats.join(' · ')] as [string, ReactNode]] : []),
+            ...(dv ? [['Dolby Vision', `${dv}${v.dv_profile === 5 ? ' – plays only on Dolby Vision devices' : v.dv_profile === 7 ? ' – Blu-ray dual layer; most players use only the HDR10 base' : ''}`] as [string, ReactNode]] : []),
+            ...(v.deep?.mastering ? [['Mastering display', `${Math.round(v.deep.mastering.max_luminance ?? 0)} nits peak, ${v.deep.mastering.min_luminance ?? '?'} min`] as [string, ReactNode]] : []),
+            ...(v.deep?.light ? [['Light level', `MaxCLL ${v.deep.light.max_cll} · MaxFALL ${v.deep.light.max_fall}`] as [string, ReactNode]] : []),
+            ...(v.deep && !v.deep.read ? [['HDR details', <span className="text-amber-300">couldn't be read ({v.deep.error})</span>] as [string, ReactNode]] : []),
+            ...(!v.deep && (v.bits ?? 8) > 8 ? [['HDR details', <span className="text-zinc-500">not read yet (Automations → Read HDR details)</span>] as [string, ReactNode]] : []),
             ['Transfer', named(TRANSFER, v.color_transfer)],
             ['Primaries', named(PRIMARIES, v.color_primaries)],
             ['Matrix', named(MATRIX, v.color_space)],
