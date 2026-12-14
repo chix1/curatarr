@@ -166,6 +166,18 @@ def _read_log(name: str) -> dict | None:
         con.close()
 
 
+async def _last_error(name: str) -> str | None:
+    """The last error line of the file's conversion in Muxarr's log, when its database is mounted."""
+    if not _db_path().exists():
+        return None
+    try:
+        res = await asyncio.to_thread(_read_log, name)
+    except sqlite3.Error:
+        return None
+    errs = [l["text"] for l in (res or {}).get("lines", []) if l["error"]]
+    return errs[-1] if errs else None
+
+
 async def log_for(name: str) -> dict:
     """Muxarr's own log of the latest conversion of this file, if its database is reachable."""
     if not _db_path().exists():
@@ -314,7 +326,8 @@ async def pick_up_processed(job: jobs.Job):
         # already recorded (by Muxarr's notification) since the file last went through fine?
         if not await db.fetchone("SELECT 1 FROM muxarr_event WHERE file_name=? AND event='Failed' AND id > "
                                  "coalesce((SELECT max(id) FROM muxarr_event WHERE file_name=? AND event='Completed'), 0)", (name, name)):
-            item_id = await record("Failed", name, c.get("filePath"), None, "api")
+            error = c.get("error") or c.get("errorMessage") or c.get("message") or await _last_error(name)
+            item_id = await record("Failed", name, c.get("filePath"), error, "api")
             await job.log("muxarr", f"Muxarr couldn't process {name}", level="error", item_id=item_id)
     for c in done:
         await record("Completed", Path(c.get("filePath") or "").name, c.get("filePath"), None, "api")

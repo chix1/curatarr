@@ -599,7 +599,40 @@ async def webhook(kind: str, body: dict = Body()):
     # The new file reaches Curatarr through Plex's live notification once Plex has picked it up.
     if item:
         events.item_changed(item["id"])
+    if event == "Download" and item:
+        from . import damaged
+        ids = [item["id"]]
+        if kind == "sonarr":
+            eps = [(e.get("seasonNumber"), e.get("episodeNumber")) for e in body.get("episodes") or []]
+            ids = [r["id"] for s, e in eps for r in await db.fetchall(
+                "SELECT id FROM item WHERE parent_id=? AND kind='episode' AND season=? AND episode=?", (item["id"], s, e))]
+        await damaged.imported(ids)
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- damaged files
+
+@router.get("/fixes/damaged")
+async def fixes_damaged():
+    from . import damaged
+    return await damaged.overview()
+
+
+@router.post("/fixes/damaged/replace")
+async def fixes_damaged_replace(body: dict | None = Body(None)):
+    from . import damaged
+    names = (body or {}).get("names")
+    n = len(names) if names else None
+    return {"job_id": await jobs.start("damaged", f"Replace {n} damaged file{'s' if n != 1 else ''}" if n else "Replace every damaged file",
+                                       lambda job: damaged.replace_all(job, names), exclusive=False)}
+
+
+@router.post("/fixes/damaged/dismiss")
+async def fixes_damaged_dismiss(body: dict = Body()):
+    from . import damaged
+    if not body.get("file_name"):
+        raise HTTPException(422, "file_name required")
+    return await damaged.dismiss(body["file_name"], bool(body.get("undo")))
 
 
 # ---------------------------------------------------------------- unmatched

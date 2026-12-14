@@ -129,6 +129,13 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
   why. Matches wait a set number of days (optionally as a "Leaving soon" collection in Plex) and are then deleted,
   unmonitored, or unmonitored with the files deleted, by Radarr/Sonarr, optionally with an import list exclusion; a
   limit per run, titles you keep and titles locked as final are never touched, and every action is in the history
+- [x] **Damaged files** (Fixes): files Muxarr reports as broken (couldn't read part of it, truncated, shorter than
+  it should be) get their own list. Replace has Radarr/Sonarr search, skips the release the damaged file came from
+  and anything the profile turns down, deletes the damaged file only when a replacement is there, and grabs the
+  best one; the import (webhook) marks it replaced. When nothing is found the file stays, for you to find a copy
+- [x] **Catching up after a restart**: notifications sent while Curatarr was down are lost, so a minute after
+  starting it asks Muxarr for its finished and failed conversions, checks the hard links and whether
+  replacements of damaged files were imported
 - [x] **Subtitle problems under Fixes**: Muxarr failures (with its log), missing languages (Bazarr search),
   poor subtitles (Clean & sync, Bazarr search; "Search all" for a whole list, where a poor file is copied aside
   and put back if Bazarr's new one scores lower), unreadable ones, proposals, extra files and embedded tracks to remove

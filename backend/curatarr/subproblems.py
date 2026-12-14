@@ -83,7 +83,10 @@ async def unreadable() -> list[dict]:
 async def muxarr_failed() -> list[dict]:
     from . import muxarr
     out = []
+    from .damaged import is_damage
     for f in await muxarr.failures():
+        if is_damage(f.get("error")):
+            continue                  # damaged files have their own list under Fixes
         item = f.get("item") or {}
         out.append({"id": item.get("id"), "name": _title(item) if item else f["file_name"], "file": f["file_name"],
                     "detail": f["error"] or "Failed in Muxarr (the reason is in Muxarr's log)", "at": f["at"],

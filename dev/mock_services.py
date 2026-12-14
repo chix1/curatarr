@@ -614,6 +614,26 @@ def one_series(series_id: int):
     return {**sonarr_series()[0], "qualityProfileId": 1}
 
 
+DELETED_FILES = []
+
+
+@arr.delete("/api/v3/moviefile/{file_id}")
+def delete_moviefile(file_id: int):
+    DELETED_FILES.append(("movie", file_id))
+    return {}
+
+
+@arr.delete("/api/v3/episodefile/{file_id}")
+def delete_episodefile(file_id: int):
+    DELETED_FILES.append(("episode", file_id))
+    return {}
+
+
+@arr.get("/_test/damaged")
+def test_damaged():
+    return {"deleted": DELETED_FILES, "grabbed": GRABBED}
+
+
 @arr.get("/api/v3/episode")
 def sonarr_episodes(seriesId: int):
     out = []

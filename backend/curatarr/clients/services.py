@@ -118,6 +118,9 @@ class RadarrClient(ServiceClient):
     async def grab(self, guid, indexer_id, **log):
         return await self.request("POST", "/api/v3/release", json={"guid": guid, "indexerId": indexer_id}, timeout=60, log=True, **log)
 
+    async def delete_file(self, file_id, **log):
+        return await self.request("DELETE", f"/api/v3/moviefile/{file_id}", log=True, **log)
+
     async def queue_for(self, movie_id):
         return await self.get("/api/v3/queue", params={"movieIds": movie_id, "includeMovie": False, "pageSize": 50})
 
@@ -150,6 +153,9 @@ class SonarrClient(ServiceClient):
 
     async def grab(self, guid, indexer_id, **log):
         return await self.request("POST", "/api/v3/release", json={"guid": guid, "indexerId": indexer_id}, timeout=60, log=True, **log)
+
+    async def delete_file(self, file_id, **log):
+        return await self.request("DELETE", f"/api/v3/episodefile/{file_id}", log=True, **log)
 
     async def queue_for(self, series_id):
         return await self.get("/api/v3/queue", params={"seriesIds": series_id, "pageSize": 100})

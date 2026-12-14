@@ -23,11 +23,30 @@ async def lifespan(app: FastAPI):
     await automations.setup()
     await events.log("curatarr", f"Curatarr {__version__} started")
     from . import player
-    tasks = [asyncio.create_task(live.plex_listener()), asyncio.create_task(live.scheduler()), player.start_watchdog()]
+    tasks = [asyncio.create_task(live.plex_listener()), asyncio.create_task(live.scheduler()), player.start_watchdog(),
+             asyncio.create_task(catch_up())]
     yield
     for t in tasks:
         t.cancel()
     await db.close()
+
+
+async def catch_up():
+    """Notifications sent while Curatarr was down are lost (Radarr, Sonarr, Muxarr and qbit_manage
+    don't send them again), so a minute after starting, Curatarr asks each program for what it
+    would have heard: Muxarr's finished and failed conversions, the hard links, and whether
+    replacements of damaged files have been imported."""
+    from . import damaged, jobs, library, muxarr, scanner
+    await asyncio.sleep(60)
+    try:
+        if await library.connections("muxarr"):
+            await jobs.start("muxarr-pickup", "Catch up on Muxarr after a restart", muxarr.pick_up_processed, exclusive=False)
+        await jobs.start("hardlinks", "Check hard links after a restart", scanner.recheck_hardlinks, exclusive=False)
+        n = await damaged.check_grabbed()
+        if n:
+            await events.log("curatarr", f"{n} damaged file{'s were' if n != 1 else ' was'} replaced while Curatarr was down", level="success")
+    except Exception as e:  # noqa: BLE001
+        await events.log("curatarr", f"Catching up after the restart failed: {e}", level="warning")
 
 
 app = FastAPI(title="Curatarr", version=__version__, lifespan=lifespan)

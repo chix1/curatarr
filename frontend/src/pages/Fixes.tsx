@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Captions, Link2, Palette, ScanLine } from 'lucide-react'
+import { Captions, FileWarning, Link2, Palette, ScanLine } from 'lucide-react'
 import clsx from 'clsx'
 import { api, imageUrl } from '../lib/api'
 
@@ -32,6 +32,8 @@ export default function Fixes() {
     <div className="px-8 py-6">
       <h1 className="text-2xl font-semibold">Fixes</h1>
       <p className="text-sm text-zinc-500">Changes written into the files themselves. Each one is logged, and Plex is told to re-read the file.</p>
+
+      <DamagedFiles />
 
       <section className="mt-6 rounded-xl border border-zinc-800 bg-zinc-900/40 p-4">
         <div className="flex items-center gap-2 text-lg font-semibold"><Palette size={18} className="text-amber-400" />Missing colour info</div>
@@ -218,6 +220,75 @@ function SubtitleProblems() {
         ))}
         {data && data.items.length === 0 && <p className="py-4 text-sm text-zinc-500">Nothing here.</p>}
         {data && data.total > data.items.length && <p className="pt-3 text-xs text-zinc-500">Showing {data.items.length} of {data.total}.</p>}
+      </div>
+    </section>
+  )
+}
+
+
+type Damaged = { file_name: string; item_id: number | null; poster_id: number | null; name: string; path: string | null; error: string | null
+  status: 'damaged' | 'grabbed' | 'no_release' | 'failed' | 'replaced'; release: string | null; note: string | null; updated_at: string | null }
+
+const DAMAGED_STATUS: Record<Damaged['status'], { label: string; tone: string }> = {
+  damaged: { label: 'Damaged', tone: 'bg-red-500/15 text-red-300' },
+  failed: { label: 'Replace failed', tone: 'bg-red-500/15 text-red-300' },
+  no_release: { label: 'No replacement found', tone: 'bg-zinc-700 text-zinc-300' },
+  grabbed: { label: 'Downloading replacement', tone: 'bg-amber-500/15 text-amber-200' },
+  replaced: { label: 'Replaced', tone: 'bg-emerald-500/15 text-emerald-300' },
+}
+
+/** Files Muxarr found damaged, replaced through Radarr/Sonarr with one button. */
+function DamagedFiles() {
+  const qc = useQueryClient()
+  const { data } = useQuery({ queryKey: ['items', 'fixes', 'damaged'], queryFn: () => api<{ items: Damaged[]; counts: Record<string, number> }>('/fixes/damaged') })
+  const done = () => qc.invalidateQueries({ queryKey: ['items', 'fixes'] })
+  const replace = useMutation({ mutationFn: (names?: string[]) => api('/fixes/damaged/replace', { method: 'POST', json: { names: names ?? null } }), onSuccess: done })
+  const dismiss = useMutation({ mutationFn: (file_name: string) => api('/fixes/damaged/dismiss', { method: 'POST', json: { file_name } }), onSuccess: done })
+  const rows = data?.items ?? []
+  if (!rows.length) return null
+  const todo = rows.filter((r) => ['damaged', 'failed', 'no_release'].includes(r.status) && r.item_id)
+  return (
+    <section className="mt-6 rounded-xl border border-red-500/30 bg-red-500/5 p-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="flex items-center gap-2 text-lg font-semibold"><FileWarning size={18} className="text-red-400" />Damaged files</div>
+        <span className="text-sm text-zinc-400">{rows.length - (data?.counts.replaced ?? 0)} to sort out{data?.counts.replaced ? ` · ${data.counts.replaced} replaced` : ''}</span>
+        {todo.length > 0 && (
+          <button onClick={() => confirm(`Replace ${todo.length} damaged files through Radarr/Sonarr? A damaged file is deleted only when a replacement has been found.`) && replace.mutate(undefined)}
+            disabled={replace.isPending} className="ml-auto rounded-lg bg-amber-500 px-3 py-1.5 text-sm font-medium text-zinc-950 hover:bg-amber-400 disabled:opacity-60">
+            {replace.isSuccess ? 'Started – see Activity' : `Replace all ${todo.length}`}
+          </button>
+        )}
+      </div>
+      <p className="mt-1 max-w-3xl text-sm text-zinc-400">
+        Muxarr found these files broken. Replace has Radarr/Sonarr search; the release the damaged file came from is skipped, and the
+        damaged file is deleted only when a replacement is there. When nothing is found the file stays here for you to find a copy.
+      </p>
+      <div className="mt-3 divide-y divide-zinc-800/70">
+        {rows.map((r) => (
+          <div key={r.file_name} className="flex items-center gap-3 py-2.5">
+            {r.poster_id ? <img src={imageUrl(r.poster_id, 80)} alt="" loading="lazy" className="h-12 w-8 rounded bg-zinc-800 object-cover" /> : <span className="h-12 w-8 rounded bg-zinc-800" />}
+            <div className="min-w-0 flex-1">
+              {r.item_id ? <Link to={`/item/${r.item_id}`} className="text-sm font-medium hover:text-amber-400">{r.name}</Link> : <span className="text-sm font-medium">{r.name}</span>}
+              <div className="truncate font-mono text-[11px] text-zinc-500">{r.file_name}</div>
+              <div className="text-xs text-zinc-400">
+                {r.status === 'grabbed' ? <>Downloading <span className="text-zinc-300">{r.release}</span>{r.note ? ` · ${r.note}` : ''}</>
+                  : r.note && r.status !== 'replaced' ? r.note : r.error}
+              </div>
+            </div>
+            <span className={clsx('shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium', DAMAGED_STATUS[r.status].tone)}>{DAMAGED_STATUS[r.status].label}</span>
+            {['damaged', 'failed', 'no_release'].includes(r.status) && r.item_id && (
+              <button onClick={() => replace.mutate([r.file_name])} disabled={replace.isPending}
+                className="shrink-0 rounded-lg border border-zinc-700 px-2.5 py-1 text-xs hover:border-amber-500/60">{r.status === 'no_release' ? 'Search again' : 'Replace'}</button>
+            )}
+            {r.item_id && r.status !== 'replaced' && (
+              <Link to={`/item/${r.item_id}?tab=replace`} className="shrink-0 rounded-lg border border-zinc-700 px-2.5 py-1 text-xs hover:border-zinc-500" title="Pick a release yourself">Pick…</Link>
+            )}
+            {r.status !== 'grabbed' && (
+              <button onClick={() => dismiss.mutate(r.file_name)} title={r.status === 'replaced' ? 'Remove from the list' : "Not damaged after all: remove it from this list"}
+                className="shrink-0 text-xs text-zinc-500 hover:text-zinc-200">{r.status === 'replaced' ? 'Clear' : 'Dismiss'}</button>
+            )}
+          </div>
+        ))}
       </div>
     </section>
   )
