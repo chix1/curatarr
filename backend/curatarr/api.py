@@ -897,9 +897,9 @@ async def player_status(sid: str):
 
 
 @router.post("/player/{sid}/stop")
-async def player_stop(sid: str):
+async def player_stop(sid: str, at: float | None = None):
     from . import player
-    await player.stop(sid)
+    await player.stop(sid, position=at)
     return {"ok": True}
 
 

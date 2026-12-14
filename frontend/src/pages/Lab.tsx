@@ -132,6 +132,7 @@ function PlayerTest({ itemId, initialSource, initialAt }: { itemId: number; init
   const [ahead, setAhead] = useState(0)
   const [stalls, setStalls] = useState(0)
   const [playing, setPlaying] = useState<Mode | null>(null)
+  const playingRef = useRef(playing); playingRef.current = playing
   const fellBack = useRef(false)
   const hevcSupported = useMemo(() => typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported(HEVC_MIME), [])
   const [hevc, setHevc] = useState(false)
@@ -163,11 +164,17 @@ function PlayerTest({ itemId, initialSource, initialAt }: { itemId: number; init
     if (overlayRef.current) overlayRef.current.textContent = cueAt(cuesRef.current, t - offsetRef.current)
   }, [])
 
+  // Stopping tells Curatarr, which reports the playback stopped to Plex (so it leaves Now Playing)
+  // and stops Plex's transcoder. sendBeacon still gets through while the page is closing.
   const stop = useCallback(() => {
+    const at = videoRef.current?.currentTime
     hlsRef.current?.destroy(); hlsRef.current = null
-    if (sessionRef.current) navigator.sendBeacon(`/api/player/${sessionRef.current}/stop`)
+    if (sessionRef.current) navigator.sendBeacon(`/api/player/${sessionRef.current}/stop${at != null && isFinite(at) ? `?at=${at.toFixed(1)}` : ''}`)
     sessionRef.current = null
   }, [])
+  // Paused a long time, or Curatarr ended the stream: where to pick up again on play.
+  const [suspended, setSuspended] = useState<{ at: number; mode: Mode } | null>(null)
+  const suspendedRef = useRef(suspended); suspendedRef.current = suspended
   useEffect(() => { window.addEventListener('pagehide', stop); return () => { window.removeEventListener('pagehide', stop); stop() } }, [stop])
 
   // Report the position to Plex like Plex Web does: Plex transcodes a stretch ahead of it and
@@ -175,11 +182,23 @@ function PlayerTest({ itemId, initialSource, initialAt }: { itemId: number; init
   useEffect(() => {
     if (!started) return
     const v = videoRef.current
+    let pausedAt: number | null = null
+    const suspend = (why: string) => {
+      if (!v || !sessionRef.current) return
+      const at = v.currentTime
+      stop()
+      setSuspended({ at, mode: playingRef.current ?? '720p' })
+      setNote(why)
+    }
     const report = () => {
       const sid = sessionRef.current
       if (!sid || !v) return
       const state = v.paused ? 'paused' : v.readyState < 3 ? 'buffering' : 'playing'
-      api(`/player/${sid}/timeline`, { method: 'POST', json: { time: v.currentTime, state, duration: isFinite(v.duration) ? v.duration : undefined } }).catch(() => {})
+      pausedAt = v.paused ? (pausedAt ?? Date.now()) : null
+      // Don't keep Plex busy for a paused player: after 5 minutes the stream is stopped.
+      if (pausedAt && Date.now() - pausedAt > 5 * 60_000) return suspend('Paused for 5 minutes, so the stream from Plex was stopped. Press play to continue from here.')
+      api(`/player/${sid}/timeline`, { method: 'POST', json: { time: v.currentTime, state, duration: isFinite(v.duration) ? v.duration : undefined } })
+        .catch((e) => { if (String(e?.message ?? e).match(/expired|Unknown/i)) suspend('The stream from Plex had ended. Press play to continue from here.') })
     }
     const t = setInterval(report, 5000)
     const events = ['seeked', 'pause', 'play', 'waiting']
@@ -187,6 +206,15 @@ function PlayerTest({ itemId, initialSource, initialAt }: { itemId: number; init
     report()
     return () => { clearInterval(t); events.forEach((e) => v?.removeEventListener(e, report)) }
   }, [started])
+
+  // Play pressed on the video after the stream was stopped: start it again where it was.
+  useEffect(() => {
+    const v = videoRef.current
+    if (!v) return
+    const onPlay = () => { const s = suspendedRef.current; if (s) start(s.mode, s.at) }
+    v.addEventListener('play', onPlay)
+    return () => v.removeEventListener('play', onPlay)
+  })
 
   // Plex's transcoder speed and the buffer ahead, to tell a slow server from a slow network.
   useEffect(() => {
@@ -266,7 +294,7 @@ function PlayerTest({ itemId, initialSource, initialAt }: { itemId: number; init
   }
 
   const start = async (useMode: Mode = mode, at = 0, reason: string | null = null) => {
-    stop(); setError(null); setStarted(null); setStreamDuration(null)
+    stop(); setError(null); setStarted(null); setStreamDuration(null); setSuspended(null)
     if (!reason) { setSeeks([]); fellBack.current = false; setDiag([]) }
     setTstatus(null); setStalls(0)
     setNote(reason)
@@ -354,7 +382,7 @@ function PlayerTest({ itemId, initialSource, initialAt }: { itemId: number; init
             <Play size={14} />{started ? 'Restart' : 'Play'}
           </button>
           {started && (
-            <button onClick={() => { stop(); setStarted(null); videoRef.current?.removeAttribute('src') }} className="flex items-center gap-1.5 rounded-md border border-zinc-700 px-3 py-1 text-zinc-300 hover:border-zinc-500">
+            <button onClick={() => { stop(); setStarted(null); setSuspended(null); setPlaying(null); videoRef.current?.removeAttribute('src') }} className="flex items-center gap-1.5 rounded-md border border-zinc-700 px-3 py-1 text-zinc-300 hover:border-zinc-500">
               <Square size={14} />Stop
             </button>
           )}
@@ -370,6 +398,11 @@ function PlayerTest({ itemId, initialSource, initialAt }: { itemId: number; init
           <span className="ml-auto font-mono text-zinc-400">{fmt(now)} / {fmt(streamDuration ?? NaN)}</span>
         </div>
         {note && <p className="mt-2 text-xs text-amber-400">{note}</p>}
+        {suspended && (
+          <button onClick={() => start(suspended.mode, suspended.at)} className="mt-2 rounded-md border border-amber-500/50 px-3 py-1 text-xs text-amber-200 hover:border-amber-400">
+            Continue from {fmt(suspended.at)}
+          </button>
+        )}
         {error && <p className="mt-2 text-sm text-red-400">{error}</p>}
         {diag.length > 0 && (
           <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap rounded-md bg-zinc-950 p-2 font-mono text-[11px] text-zinc-400 select-all">{diag.join('\n\n')}</pre>

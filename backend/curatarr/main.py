@@ -22,7 +22,8 @@ async def lifespan(app: FastAPI):
     from . import automations
     await automations.setup()
     await events.log("curatarr", f"Curatarr {__version__} started")
-    tasks = [asyncio.create_task(live.plex_listener()), asyncio.create_task(live.scheduler())]
+    from . import player
+    tasks = [asyncio.create_task(live.plex_listener()), asyncio.create_task(live.scheduler()), player.start_watchdog()]
     yield
     for t in tasks:
         t.cancel()

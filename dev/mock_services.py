@@ -265,10 +265,37 @@ def tc_sessions():
          "transcodeHwEncoding": "vaapi", "transcodeHwFullPipeline": True} for sid in HLS_KIND]}}
 
 
+STOPPED: list[str] = []
+# A playback left over from before a restart of Curatarr (its own player's client id).
+LEFTOVER = {"on": True}
+
+
 @plex.get("/video/:/transcode/universal/ping")
-@plex.get("/video/:/transcode/universal/stop")
 def tc_ping(session: str = ""):
     return Response(status_code=200)
+
+
+@plex.get("/video/:/transcode/universal/stop")
+def tc_stop(session: str = ""):
+    STOPPED.append(session)
+    if session == "leftover-1":
+        LEFTOVER["on"] = False
+    return Response(status_code=200)
+
+
+@plex.get("/status/sessions")
+def status_sessions():
+    items = []
+    if LEFTOVER["on"]:
+        items.append({"ratingKey": "101", "key": "/library/metadata/101", "title": "Arrival", "viewOffset": 60000,
+                      "Player": {"machineIdentifier": "curatarr-player", "product": "Plex Web"},
+                      "Session": {"id": "leftover-1"}, "TranscodeSession": {"key": "/transcode/sessions/leftover-1"}})
+    return {"MediaContainer": {"size": len(items), "Metadata": items}}
+
+
+@plex.get("/_test/player")
+def test_player():
+    return {"timeline": TIMELINE, "stopped": STOPPED, "leftover": LEFTOVER["on"]}
 
 
 @plex.get("/identity")

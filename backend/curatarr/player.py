@@ -8,6 +8,7 @@ handled by Plex too: asking for a segment far ahead makes Plex restart the trans
 Subtitles are not sent to Plex at all. The browser draws Curatarr's own cues over the video,
 so edits and offsets show at once and Plex's own subtitle timing cannot get in the way.
 """
+import asyncio
 import time
 import uuid
 from pathlib import Path
@@ -19,6 +20,10 @@ from . import db, events, library
 
 TRANSCODE = "/video/:/transcode/universal"
 SESSION_TTL = 6 * 3600
+# The lab reports the position every 5 s. No word for this long means the page is gone.
+SILENT_STOP = 45
+# Paused this long: the stream to Plex is stopped (the lab starts it again from there on play).
+PAUSED_STOP = 5 * 60
 CLIENT_ID = "curatarr-player"
 
 # Same product and platform as Plex Web, so Plex picks the profile it uses for browsers.
@@ -211,6 +216,14 @@ async def timeline(sid: str, position: float, state: str = "playing", duration: 
     sess["used"] = time.time()
     if state not in ("playing", "paused", "buffering", "stopped"):
         state = "playing"
+    if state == "paused":
+        sess.setdefault("paused_since", time.time())
+    else:
+        sess.pop("paused_since", None)
+    sess["position"] = position
+    if state == "stopped":
+        await stop(sid, position=position)
+        return
     params = {"ratingKey": sess["plex_key"], "key": f"/library/metadata/{sess['plex_key']}",
               "state": state, "time": int(max(0.0, position) * 1000), "playbackTime": int(max(0.0, position) * 1000),
               "hasMDE": 1}
@@ -240,14 +253,77 @@ async def status(sid: str) -> dict:
     return {"found": False}
 
 
-async def stop(sid: str):
+async def stop(sid: str, position: float | None = None, reason: str | None = None):
+    """End the playback the way Plex Web does: report it stopped (so it leaves Plex's Now Playing)
+    and stop the transcoder (so Plex stops working on it)."""
     sess = _sessions.pop(sid, None)
     if not sess:
         return
+    pos = position if position is not None else sess.get("position") or 0
+    try:
+        await _client().get(f"{sess['base']}/:/timeline", headers=sess["headers"], params={
+            "ratingKey": sess["plex_key"], "key": f"/library/metadata/{sess['plex_key']}", "state": "stopped",
+            "time": int(max(0.0, pos) * 1000), "hasMDE": 1})
+    except httpx.HTTPError:
+        pass
     try:
         await _client().get(f"{sess['base']}{TRANSCODE}/stop", params={"session": sid}, headers=sess["headers"])
     except httpx.HTTPError:
         pass
+    await events.log("plex", "Player: stopped" + (f" – {reason}" if reason else ""), item_id=sess.get("item_id"))
+
+
+async def _orphans():
+    """Plex sessions of Curatarr's player that this run of Curatarr doesn't know (left from before
+    a restart): stop their transcoding."""
+    conn = await library.plex_connection()
+    if not conn:
+        return
+    base = conn["url"].rstrip("/")
+    headers = {**CLIENT_HEADERS, "X-Plex-Token": conn.get("api_key", "")}
+    try:
+        resp = await _client().get(f"{base}/status/sessions", headers=headers)
+        items = (resp.json().get("MediaContainer", {}) or {}).get("Metadata", []) or [] if resp.status_code < 400 else []
+    except (httpx.HTTPError, ValueError):
+        return
+    for m in items:
+        if (m.get("Player") or {}).get("machineIdentifier") != CLIENT_ID:
+            continue
+        key = ((m.get("TranscodeSession") or {}).get("key") or "").rsplit("/", 1)[-1]
+        sid = (m.get("Session") or {}).get("id") or key
+        if not key or key in _sessions or sid in _sessions:
+            continue
+        try:
+            await _client().get(f"{base}/:/timeline", headers={**headers, "X-Plex-Session-Identifier": key}, params={
+                "ratingKey": m.get("ratingKey"), "key": m.get("key"), "state": "stopped", "time": m.get("viewOffset") or 0, "hasMDE": 1})
+            await _client().get(f"{base}{TRANSCODE}/stop", params={"session": key}, headers=headers)
+            await events.log("plex", f"Player: stopped a leftover stream of {m.get('title')}", level="warning")
+        except httpx.HTTPError:
+            pass
+
+
+_watch: asyncio.Task | None = None
+
+
+async def watchdog():
+    """Stops playbacks whose page is gone or that have been paused a long time."""
+    await asyncio.sleep(20)
+    await _orphans()
+    while True:
+        await asyncio.sleep(10)
+        now = time.time()
+        for sid, sess in list(_sessions.items()):
+            if now - sess["used"] > SILENT_STOP:
+                await stop(sid, reason="the page was closed")
+            elif sess.get("paused_since") and now - sess["paused_since"] > PAUSED_STOP:
+                await stop(sid, reason=f"paused for {PAUSED_STOP // 60} minutes")
+
+
+def start_watchdog():
+    global _watch
+    if _watch is None or _watch.done():
+        _watch = asyncio.create_task(watchdog())
+    return _watch
 
 
 # ---------------------------------------------------------------- subtitles for the overlay
