@@ -68,7 +68,8 @@ CREATE INDEX IF NOT EXISTS subtitle_grade ON subtitle(grade);
 
 
 EXTRA_COLUMNS = (("score_after", "INTEGER"), ("approved_at", "TEXT"), ("approved_size", "INTEGER"),
-                 ("approved_mtime", "REAL"), ("cache_path", "TEXT"))
+                 ("approved_mtime", "REAL"), ("cache_path", "TEXT"),
+                 ("timing_ok", "TEXT"))   # "size:mtime" of a file the user said has the right timing
 
 
 async def migrate(conn):

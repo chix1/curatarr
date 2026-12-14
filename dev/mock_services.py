@@ -816,6 +816,14 @@ def _bz_hist(key):
                                            "matches": ["title", "year", "source"], "dont_matches": ["release_group"]}])
 
 
+@bazarr.post("/_test/history")
+async def bz_test_history(request: Request):
+    """Replace one movie's history, for tests: {"radarrid": 1, "entries": [{...}]}."""
+    d = await request.json()
+    BZ["history"][("m", int(d["radarrid"]))] = d["entries"]
+    return {"ok": True}
+
+
 @bazarr.get("/api/movies/history")
 def bz_movie_history(radarrid: int, length: int = -1):
     h = _bz_hist(("m", radarrid))

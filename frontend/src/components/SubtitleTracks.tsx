@@ -36,6 +36,9 @@ export default function SubtitleTracks({ itemId, kind, languages, subLangs }:
     mutationFn: ({ id, action }: { id: number; action: 'apply' | 'reject' | 'undo' }) => api(`/subfix/${id}/${action}`, { method: 'POST' }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['subfix', itemId] }); qc.invalidateQueries({ queryKey: ['item-subs', itemId] }) },
   })
+  const timing = useMutation({
+    mutationFn: ({ id, choice }: { id: number; choice: 'this' | 'other' }) => api<{ job_id: number }>(`/subfix/${id}/timing?choice=${choice}`, { method: 'POST' }),
+  })
   const fixFor = (id: number) => (fixes.data ?? []).find((f) => f.subtitle_id === id && f.kind !== 'translation')
   const [shown, setShown] = useState<Set<string>>(new Set())
   const [open, setOpen] = useState<Set<number>>(new Set())
@@ -179,8 +182,8 @@ export default function SubtitleTracks({ itemId, kind, languages, subLangs }:
                         <tr>
                           <td colSpan={head.length} className="px-3 pb-3 pt-1">
                             <Proposal fx={fx} labUrl={`/lab?item=${t.item_id}&sub=${encodeURIComponent(`${t.media_file_id}:prop:${fx.id}`)}`}
-                              busy={fixAction.isPending} onAction={(action) => fixAction.mutate({ id: fx.id, action })}
-                              onRedo={() => fix.mutate(t.id)} />
+                              busy={fixAction.isPending || timing.isPending} onAction={(action) => fixAction.mutate({ id: fx.id, action })}
+                              onRedo={() => fix.mutate(t.id)} onTiming={(choice) => timing.mutate({ id: fx.id, choice })} />
                           </td>
                         </tr>
                       )}
@@ -360,8 +363,10 @@ function summarise(rows: SubTrack[]): string {
   return Object.entries(c).map(([l, n]) => (n > 1 ? `${n}× ${l}` : l)).join(', ')
 }
 
-function Proposal({ fx, labUrl, busy, onAction, onRedo }:
-  { fx: SubFix; labUrl: string; busy: boolean; onAction: (a: 'apply' | 'reject' | 'undo') => void; onRedo: () => void }) {
+function Proposal({ fx, labUrl, busy, onAction, onRedo, onTiming }:
+  { fx: SubFix; labUrl: string; busy: boolean; onAction: (a: 'apply' | 'reject' | 'undo') => void; onRedo: () => void
+    onTiming?: (choice: 'this' | 'other') => void }) {
+  const disagree = fx.steps.find((st) => st.tool === 'ffsubsync' && st.differs && !st.applied && st.reference_id)
   const [all, setAll] = useState(false)
   const shown = all ? fx.changes : fx.changes.slice(0, 12)
   const pending = fx.status === 'pending'
@@ -416,6 +421,16 @@ function Proposal({ fx, labUrl, busy, onAction, onRedo }:
           </span>
         ))}
       </div>
+      {disagree && onTiming && fx.status === 'pending' && (
+        <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-sky-500/30 bg-sky-500/5 px-2.5 py-2 text-xs">
+          <span className="text-sky-200">The timing differs {Math.abs(disagree.offset ?? 0)} s from {String(disagree.reference).replace(/^the other external subtitle \((.*)\)$/, '$1')}. Which one is right?</span>
+          <Link to={labUrl} className="flex items-center gap-1 rounded border border-zinc-700 px-2 py-1 text-zinc-300 hover:border-zinc-500"><Play size={12} />Compare in lab</Link>
+          <button onClick={() => onTiming('this')} disabled={busy} title="Remember this file's timing and sync the other one to it"
+            className="rounded border border-sky-500/50 px-2 py-1 text-sky-100 hover:bg-sky-500/15">This one</button>
+          <button onClick={() => onTiming('other')} disabled={busy} title="Remember the other file's timing and sync this one to it"
+            className="rounded border border-sky-500/50 px-2 py-1 text-sky-100 hover:bg-sky-500/15">The other one</button>
+        </div>
+      )}
       {fx.changes.length > 0 && (
         <div className="mt-2 space-y-0.5 text-xs">
           {shown.map((c, i) => (

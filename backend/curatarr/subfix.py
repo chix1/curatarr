@@ -307,21 +307,69 @@ async def _source(sub: dict) -> tuple[Path, Path]:
     return Path(sub["cache_path"]), video.parent / f"{video.stem}.{lang}.srt"
 
 
-async def _reference(sub: dict) -> tuple[Path | None, str, bool]:
+def _stamp(r: dict) -> str:
+    return f"{r.get('size')}:{r.get('mtime')}"
+
+
+def _full_score(v) -> bool:
+    try:
+        return float(str(v).rstrip("%")) >= 99.9
+    except (TypeError, ValueError):
+        return False
+
+
+async def _reference(sub: dict) -> tuple[Path | None, str, bool, int | None]:
     """Another subtitle of the same file to time against, timing only, so any language works.
-    An embedded text track was made for this very file, so it is trusted and the timing is fixed
-    to match it. Another external file may be off itself, so then the difference is only reported."""
+    Trusted, so the timing is fixed to match it, in this order:
+    an embedded text track (made for this very file), an external file the user said has the right
+    timing, and an external file Bazarr scored 100 % (a hash or full release match for this file).
+    Any other external file may be off itself, so then the difference is only reported and the
+    user picks which one is right."""
     rows = await db.fetchall("SELECT * FROM subtitle WHERE media_file_id=? AND id<>? AND status='ok' AND forced=0 "
                              "ORDER BY kind='embedded' DESC, score DESC", (sub["media_file_id"], sub["id"]))
     f = await db.fetchone("SELECT * FROM media_file WHERE id=?", (sub["media_file_id"],))
     local = f.get("local_path") or map_path(f["plex_path"], await db.get_setting("path_mappings"))
     for r in rows:
         if r["kind"] == "embedded" and r.get("cache_path") and Path(r["cache_path"]).exists():
-            return Path(r["cache_path"]), f"embedded {(r['language'] or '').upper()} subtitle of this file", True
-    for r in rows:
-        if r["kind"] == "external" and local and (Path(local).parent / r["ref"]).exists():
-            return Path(local).parent / r["ref"], f"the other external subtitle ({r['ref']})", False
-    return None, "", False
+            return Path(r["cache_path"]), f"embedded {(r['language'] or '').upper()} subtitle of this file", True, r["id"]
+    ext = [r for r in rows if r["kind"] == "external" and local and (Path(local).parent / r["ref"]).exists()]
+    for r in ext:
+        if r.get("timing_ok") and r["timing_ok"] == _stamp(r):
+            return Path(local).parent / r["ref"], f"{r['ref']} (you marked its timing as right)", True, r["id"]
+    if ext:
+        try:
+            from . import bazarr
+            scores = await asyncio.wait_for(bazarr.file_scores(sub["item_id"]), timeout=8)
+        except Exception:  # noqa: BLE001 - no Bazarr or not in it: no scores
+            scores = {}
+        for r in ext:
+            if _full_score((scores.get(r["ref"]) or {}).get("score")):
+                return Path(local).parent / r["ref"], f"{r['ref']} (Bazarr 100 %)", True, r["id"]
+        r = ext[0]
+        return Path(local).parent / r["ref"], f"the other external subtitle ({r['ref']})", False, r["id"]
+    return None, "", False, None
+
+
+async def choose_timing(job: jobs.Job, fix_id: int, choice: str) -> str:
+    """The user's answer when two subtitles disagree on timing. The one picked as right is remembered
+    (until that file changes) and the other one gets a new proposal synced to it."""
+    fx = await db.fetchone("SELECT * FROM subfix WHERE id=?", (fix_id,))
+    if not fx:
+        raise LookupError("Proposal not found")
+    sync = next((s for s in json.loads(fx["steps"] or "[]") if s.get("tool") == "ffsubsync"), {})
+    this_id, other_id = fx["subtitle_id"], sync.get("reference_id")
+    if not other_id:
+        raise LookupError("Run the proposal again first")
+    right, wrong = (this_id, other_id) if choice == "this" else (other_id, this_id)
+    r = await db.fetchone("SELECT * FROM subtitle WHERE id=?", (right,))
+    if not r or r["kind"] != "external":
+        raise LookupError("That subtitle is gone")
+    await db.execute("UPDATE subtitle SET timing_ok=? WHERE id=?", (_stamp(r), right))
+    await db.execute("UPDATE subtitle SET timing_ok=NULL WHERE id=?", (wrong,))
+    if choice == "this":
+        await db.execute("UPDATE subfix SET status='rejected' WHERE id=? AND status='pending'", (fix_id,))
+    await job.log("subtitles", f"Timing of {r['ref']} marked as right", item_id=fx["item_id"])
+    return await propose(job, wrong)
 
 
 async def propose(job: jobs.Job, sub_id: int) -> str:
@@ -378,8 +426,8 @@ async def propose(job: jobs.Job, sub_id: int) -> str:
         await step(2, "cleanit", "OCR errors", lambda f: ["cleanit", "-l", lang, "-t", "ocr", str(f)])
     await step(3, "cleanit", "Hearing-impaired cues", lambda f: ["cleanit", "-l", lang, "-t", "no-sdh", str(f)])
     await job.advance(1, message="ffsubsync")
-    ref, ref_name, trusted = await _reference(sub)
-    sync = {"tool": "ffsubsync", "what": "Timing"}
+    ref, ref_name, trusted, ref_id = await _reference(sub)
+    sync = {"tool": "ffsubsync", "what": "Timing", "reference_id": ref_id}
     if ref:
         out_file = work / f"step4.{lang}.srt"
         code, out = await _run(["ffsubsync", str(ref), "-i", str(current), "-o", str(out_file)], cwd=work, timeout=900)
@@ -393,7 +441,8 @@ async def propose(job: jobs.Job, sub_id: int) -> str:
             sync["changed"] = 0
             sync["applied"] = False
             off_by = abs(sync["offset"] or 0) >= 0.25 or abs((sync["scale"] or 1) - 1) > 0.001
-            sync["note"] = ("Differs from the other subtitle; check in the lab which one is right" if off_by
+            sync["differs"] = off_by
+            sync["note"] = ("Differs from the other subtitle; check in the lab and pick the one that is right" if off_by
                             else "Matches the other subtitle")
         elif abs(sync["offset"] or 0) >= 0.25 or abs((sync["scale"] or 1) - 1) > 0.001:
             sync["changed"] = len(_cues(out_file))

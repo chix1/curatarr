@@ -64,7 +64,7 @@ export type BazarrResult = {
   original_format?: string; subtitle: string
 }
 
-export type FixStep = { tool: string; what: string; changed?: number; skipped?: string; error?: string; missing?: number; source?: string; sections?: { from: number; to: number; delta: number; cues: number }[]
+export type FixStep = { reference_id?: number | null; differs?: boolean; tool: string; what: string; changed?: number; skipped?: string; error?: string; missing?: number; source?: string; sections?: { from: number; to: number; delta: number; cues: number }[]
   offset?: number | null; scale?: number | null; applied?: boolean; reference?: string; trusted?: boolean; note?: string }
 export type SubFix = {
   id: number; subtitle_id: number; status: 'pending' | 'applied'; created_at: string; target_name?: string

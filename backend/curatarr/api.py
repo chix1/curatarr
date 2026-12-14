@@ -1260,6 +1260,18 @@ async def item_subtitle_proposals(item_id: int):
     return await subfix.proposals_for_item(item_id)
 
 
+@router.post("/subfix/{fix_id}/timing")
+async def subfix_timing(fix_id: int, choice: str):
+    from . import subfix
+    if choice not in ("this", "other"):
+        raise HTTPException(400, "choice is this or other")
+    fx = await db.fetchone("SELECT item_id FROM subfix WHERE id=?", (fix_id,))
+    if not fx:
+        raise HTTPException(404, "Proposal not found")
+    return {"job_id": await jobs.start("subfix", "Pick the right subtitle timing", lambda job: subfix.choose_timing(job, fix_id, choice),
+                                       item_id=fx["item_id"], exclusive=False)}
+
+
 @router.post("/subfix/{fix_id}/{action}")
 async def subfix_action(fix_id: int, action: str):
     from . import subfix
