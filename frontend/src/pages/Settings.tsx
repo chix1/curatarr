@@ -256,44 +256,99 @@ function SubtitleTools() {
   )
 }
 
-type Autofix = { max_changed_pct: number; max_removed_pct: number; max_offset_s: number; batch: number }
+type Autofix = { max_offset_s: number; max_ads: number; min_kept_pct: number; max_other_pct: number; use_audio: boolean; batch: number }
+type AutofixTest = { at: string; files: number; counts: { save: number; review: number; nothing: number; failed: number }
+  reasons: [string, number][]; items: { item_id: number; file: string; verdict: string; reason: string }[] }
+type AutofixState = { settings: Autofix; paused: { at: string; why: string } | null; test: AutofixTest | null }
 
-/** When the "Clean & sync subtitles" automation may save a result without asking. */
+/** How the "Clean & sync subtitles" automation decides on its own, with a test run that saves nothing. */
 function AutofixLimits() {
   const qc = useQueryClient()
-  const q = useQuery({ queryKey: ['settings'], queryFn: () => api<{ subtitle_autofix?: Autofix; subtitle_trash_days?: number }>('/settings') })
-  const save = useMutation({
-    mutationFn: (v: Record<string, unknown>) => api('/settings', { method: 'PUT', json: v }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['settings'] }); qc.invalidateQueries({ queryKey: ['subfix-review'] }) },
-  })
-  const a = q.data?.subtitle_autofix
+  const q = useQuery({ queryKey: ['autofix'], queryFn: () => api<AutofixState>('/subtitles/autofix') })
+  const trash = useQuery({ queryKey: ['settings'], queryFn: () => api<{ subtitle_trash_days?: number }>('/settings') })
+  const done = () => { qc.invalidateQueries({ queryKey: ['autofix'] }); qc.invalidateQueries({ queryKey: ['subfix-review'] }) }
+  const save = useMutation({ mutationFn: (v: Record<string, unknown>) => api('/settings', { method: 'PUT', json: v }), onSuccess: done })
+  const test = useMutation({ mutationFn: (n: number) => api('/subtitles/autofix/test?limit=' + n, { method: 'POST' }) })
+  const resume = useMutation({ mutationFn: () => api('/subtitles/autofix/resume', { method: 'POST' }), onSuccess: done })
+  const [showAll, setShowAll] = useState(false)
+  const a = q.data?.settings
   if (!a) return null
-  const field = (key: keyof Autofix, label: string, unit: string, step = 1) => (
-    <label className="flex items-center gap-2 text-sm text-zinc-400">
+  const field = (key: keyof Autofix, label: string, unit: string, hint: string, step = 1) => (
+    <label className="flex items-center gap-2 text-sm text-zinc-400" title={hint}>
       {label}
-      <input type="number" min={0} step={step} defaultValue={a[key]}
+      <input type="number" min={0} step={step} defaultValue={a[key] as number}
         onBlur={(e) => { const v = Number(e.target.value); if (!Number.isNaN(v) && v !== a[key]) save.mutate({ subtitle_autofix: { ...a, [key]: v } }) }}
         className="w-16 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-right text-zinc-100" />
       <span className="text-zinc-500">{unit}</span>
     </label>
   )
+  const t = q.data?.test
+  const items = t ? (showAll ? t.items : t.items.filter((x) => x.verdict === 'review' || x.verdict === 'error')) : []
   return (
     <div className="mt-4 rounded-xl border border-zinc-800 bg-zinc-900/50 px-4 py-3">
-      <div className="text-sm font-medium text-zinc-200">Saved automatically when</div>
-      <p className="mt-0.5 text-xs text-zinc-500">The “Clean & sync subtitles” automation saves a result only within these limits; anything else is left as a proposal to review.</p>
+      <div className="text-sm font-medium text-zinc-200">Automatic Clean & sync</div>
+      <p className="mt-0.5 max-w-3xl text-xs text-zinc-500">
+        Timing is moved only when the evidence is clear: a trusted subtitle of the file (embedded, Bazarr 100 % or one you marked),
+        two signals that agree, or very clear audio. The result is measured again before and after saving, and put back if it is off.
+        Removing ads and hearing-impaired cues is fine in any amount within the guards below. When a run looks unusual it pauses itself.
+      </p>
+      {q.data?.paused && (
+        <div className="mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">
+          <span>Paused: {q.data.paused.why}. Nothing is saved until you resume.</span>
+          <button onClick={() => resume.mutate()} className="rounded bg-red-500/80 px-2.5 py-1 text-xs font-medium text-zinc-950 hover:bg-red-400">Resume</button>
+        </div>
+      )}
       <div className="mt-3 flex flex-wrap gap-x-6 gap-y-2">
-        {field('max_changed_pct', 'Lines changed at most', '%')}
-        {field('max_removed_pct', 'Lines removed at most', '%')}
-        {field('max_offset_s', 'Timing moved at most', 's', 0.5)}
-        {field('batch', 'Subtitles per run', '')}
+        {field('max_ads', 'Ads removed at most', 'lines', 'subcleaner removing more than this many lines is unusual and goes to you')}
+        {field('min_kept_pct', 'Lines left at least', '%', 'After removing cues and ads, at least this share of the lines must remain')}
+        {field('max_other_pct', 'Other changes at most', '%', 'Changes that are not ads, hearing-impaired cues or small character fixes')}
+        {field('max_offset_s', 'Timing moved at most', 's', 'A last sanity limit; the decision itself rests on how clear the timing evidence is', 1)}
+        {field('batch', 'Subtitles per run', '', 'How many subtitles each nightly run handles')}
+        <label className="flex items-center gap-2 text-sm text-zinc-400" title="Use the film's audio as a timing signal when no trusted subtitle gives a clear answer (about half a minute per film, once)">
+          <input type="checkbox" checked={a.use_audio} onChange={(e) => save.mutate({ subtitle_autofix: { ...a, use_audio: e.target.checked } })} className="accent-amber-500" />
+          Use the audio
+        </label>
         <label className="flex items-center gap-2 text-sm text-zinc-400">
           Removed files kept in the trash
-          <input type="number" min={1} defaultValue={q.data?.subtitle_trash_days ?? 30}
+          <input type="number" min={1} defaultValue={trash.data?.subtitle_trash_days ?? 30}
             onBlur={(e) => { const v = Number(e.target.value); if (v > 0) save.mutate({ subtitle_trash_days: v }) }}
             className="w-16 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-right text-zinc-100" />
           <span className="text-zinc-500">days</span>
         </label>
       </div>
+      <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-zinc-800 pt-3">
+        <button onClick={() => test.mutate(a.batch)} disabled={test.isPending}
+          className="rounded-md border border-amber-500/50 px-3 py-1.5 text-sm text-amber-200 hover:bg-amber-500/10">Test on {a.batch} subtitles</button>
+        <span className="text-xs text-zinc-500">Runs everything except saving, and shows what would happen.</span>
+      </div>
+      {t && (
+        <div className="mt-3 text-sm">
+          <div className="text-xs text-zinc-500">Last test {new Date(t.at).toLocaleString()} · {t.files} subtitles</div>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {([['save', 'Would be saved', 'text-emerald-300'], ['nothing', 'Need nothing', 'text-zinc-300'], ['review', 'Would need you', 'text-amber-300'], ['failed', 'Failed', 'text-red-300']] as const).map(([k, l, c]) => (
+              <div key={k} className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2">
+                <div className="text-xs text-zinc-500">{l}</div><div className={'text-xl font-semibold ' + c}>{t.counts[k] ?? 0}</div>
+              </div>
+            ))}
+          </div>
+          {t.reasons.length > 0 && (
+            <div className="mt-3 space-y-0.5 text-xs text-zinc-400">
+              <div className="text-zinc-500">Why files would need you</div>
+              {t.reasons.map(([r, n]) => <div key={r}><span className="mr-2 inline-block w-8 text-right text-zinc-200">{n}</span>{r}</div>)}
+            </div>
+          )}
+          <div className="mt-3 max-h-72 space-y-0.5 overflow-auto text-xs">
+            {items.map((x, i) => (
+              <div key={i} className="grid grid-cols-[5rem_minmax(0,16rem)_minmax(0,1fr)] gap-3">
+                <span className={x.verdict === 'save' ? 'text-emerald-300' : x.verdict === 'review' ? 'text-amber-300' : x.verdict === 'error' ? 'text-red-300' : 'text-zinc-500'}>{x.verdict}</span>
+                <a href={`/item/${x.item_id}`} target="_blank" className="truncate text-zinc-300 hover:text-amber-300">{x.file}</a>
+                <span className="truncate text-zinc-500" title={x.reason}>{x.reason}</span>
+              </div>
+            ))}
+          </div>
+          <button onClick={() => setShowAll(!showAll)} className="mt-1 text-xs text-zinc-500 hover:text-zinc-300">{showAll ? 'Only the ones that need you' : 'Show every file'}</button>
+        </div>
+      )}
     </div>
   )
 }

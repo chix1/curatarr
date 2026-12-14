@@ -97,13 +97,21 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
   over external). The rest is folded away under the chosen one.
 - [x] **Clean & sync with established tools**, on a copy: subcleaner (ads; downloaded into /config on request, it has
   no licence to ship), cleanit (OCR errors in English, hearing-impaired cues), ffsubsync (timing and
-  framerate against an embedded subtitle of the same file; any language works, it compares timing only). Each step's
+  framerate against the clearest trusted reference: another subtitle of the file or its audio; any language works,
+  it compares timing only). Each step's
   changes are listed, the proposal can be played in the lab, and saving keeps the original in /config/backup (undo).
   Bazarr and Plex are told about the new file.
-- [x] **Clean & sync on its own** (automation, off by default): the subtitle that stays for each language, when it
-  is external and not approved, once per version of the file. Saved only within set limits (share of lines changed
-  and removed, timing moved only against an embedded subtitle, usual framerates); everything else is left as a
-  proposal with the reason, listed on the Subtitles page
+- [x] **Clean & sync on its own** (automation): built to run over thousands of files so that only the truly
+  doubtful ones reach you. Timing has no fixed limit in seconds; a move is made only when the evidence is clear:
+  a trusted subtitle of the file (embedded, Bazarr 100 % or one you marked), two independent signals that agree
+  (another subtitle, the film's audio from ffsubsync's voice detection, cached once per file in /config), or very
+  clear audio alone. Every signal is measured the same way (where it fits best, how clearly that stands out, and
+  whether another place fits almost as well), and ffsubsync's result is measured again before it counts. Signals
+  that disagree go to you; when nothing is clear, nothing changes. Text changes are judged by kind: removing
+  hearing-impaired cues and ads is fine in any amount within guards (ads are few, most lines stay, a removed line
+  must look like a cue), character fixes must be small, and only a few other changes are allowed. After saving the
+  file is checked again and put back if it is off. A run that looks unusual pauses itself until you resume it, and
+  a test run shows what would happen without saving anything
 - [x] **Clean-up rules** (inspired by Maintainerr): rule groups for movies or series with sections of conditions
   (AND before OR) on Plex, Radarr/Sonarr and Curatarr fields: year and release dates, IMDb/TMDB/Trakt ratings and
   votes, Rotten Tomatoes, Metacritic, popularity, genres, tags, language, watched and last watched, size, resolution,

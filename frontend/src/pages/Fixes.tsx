@@ -89,7 +89,7 @@ export default function Fixes() {
 
 type SubRow = { id: number | null; poster_id: number | null; name: string; detail: string; file?: string; languages?: string[]
   subtitle_id?: number; score?: number; at?: string }
-type SubOverview = { counts: Record<string, number>; items: SubRow[]; total: number }
+type SubOverview = { counts: Record<string, number>; items: SubRow[]; total: number; paused?: { at: string; why: string } | null }
 
 const SUB_KINDS: { id: string; label: string; hint: string; tone: string }[] = [
   { id: 'muxarr_failed', label: 'Muxarr failed', hint: "Files Muxarr couldn't process. Its error line comes with Muxarr's Webhook notification; the full log shows when Muxarr's appdata is mounted at /muxarr.", tone: 'bg-red-500' },
@@ -123,6 +123,12 @@ function SubtitleProblems() {
   )
   return (
     <section className="mt-6 rounded-xl border border-zinc-800 bg-zinc-900/40 p-4">
+      {data?.paused && (
+        <div className="mb-3 flex flex-wrap items-center gap-3 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">
+          <span>Automatic Clean & sync paused itself: {data.paused.why}. Look at the proposals below, then resume.</span>
+          {button('resume', 'Resume', '/subtitles/autofix/resume')}
+        </div>
+      )}
       <div className="flex items-center gap-2 text-lg font-semibold"><Captions size={18} className="text-amber-400" />Subtitles and tracks</div>
       <p className="mt-1 max-w-3xl text-sm text-zinc-400">What the automations couldn't sort out on their own. Each row has the step that helps.</p>
       <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">

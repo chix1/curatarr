@@ -80,7 +80,7 @@ def _job_types():
                  "label": "Read embedded subtitles (batch)", "touches_disks": True,
                                "description": "Copy out and grade the embedded text subtitles of a batch of files. Reads each whole video file once.",
                                "run": lambda job: subtitles.read_embedded_job(job)},
-        "subtitles_autofix": {"details": "Runs Clean & sync (subcleaner, cleanit, ffsubsync, alass) on the subtitle that stays for each language when it isn't approved. Saves the result only within the limits in Settings (keeps the original as backup), otherwise leaves a proposal to review. Then tells Bazarr (scan disk) and Plex (refresh). Talks to: Bazarr, Plex.",
+        "subtitles_autofix": {"details": "Runs Clean & sync (subcleaner, cleanit, ffsubsync, alass) on the subtitle that stays for each language when it isn't approved. Timing is moved only when the evidence is clear (a trusted subtitle of the file, two signals that agree, or very clear audio) and is measured again before and after saving; text changes are judged by kind (cues and ads fine, other changes few). Keeps the original as backup and puts a file back if the check after saving fails. Pauses itself when a run looks unusual. Doubtful files are left as proposals under Fixes. Then tells Bazarr (scan disk) and Plex (refresh). Talks to: Bazarr (scores, scan disk), Plex.",
                  "label": "Clean & sync subtitles", "touches_disks": False,
                               "description": "Run Clean & sync on the subtitle that stays for each language (not approved ones). "
                                              "Saved only when the result is clearly safe; everything else is left as a proposal to review.",

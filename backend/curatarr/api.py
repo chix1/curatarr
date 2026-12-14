@@ -1157,6 +1157,26 @@ async def subtitle_autofix():
     return {"job_id": await jobs.start("subauto", "Clean & sync subtitles", subauto.run)}
 
 
+@router.get("/subtitles/autofix")
+async def subtitle_autofix_state():
+    from . import subauto
+    return {"settings": await subauto._settings(), "paused": await subauto.paused(),
+            "test": await db.get_setting("subtitle_autofix_dryrun")}
+
+
+@router.post("/subtitles/autofix/test")
+async def subtitle_autofix_test(limit: int = 200):
+    from . import subauto
+    return {"job_id": await jobs.start("subauto", f"Test Clean & sync on {limit} subtitles (nothing is saved)",
+                                       lambda job: subauto.run(job, dry=True, limit=limit))}
+
+
+@router.post("/subtitles/autofix/resume")
+async def subtitle_autofix_resume():
+    from . import subauto
+    return await subauto.resume()
+
+
 @router.get("/items/{item_id}/subtitles/translate")
 async def item_translate_candidates(item_id: int):
     from . import subtrans

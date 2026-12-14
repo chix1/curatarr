@@ -415,8 +415,13 @@ function Proposal({ fx, labUrl, busy, onAction, onRedo, onTiming }:
                   ))}
                 </span>
               ) : <span>{st.note}</span>)
-              : st.tool === 'ffsubsync' ? (st.applied ? <span className="text-amber-200">moved {st.offset} s{st.scale && st.scale !== 1 ? `, framerate ×${st.scale}` : ''} to match the {st.reference}</span>
-                : <span>{st.note ?? `in sync with the ${st.reference}`}{st.offset ? ` (${st.offset} s)` : ''}</span>)
+              : st.tool === 'ffsubsync' ? (
+                <span title={(st.signals ?? []).map((x) => `${x.name}: ${x.usable === false ? x.why : `${x.offset} s, clarity ${x.prominence}, ${x.confident ? 'clear' : 'unclear'}`}`).join('\n')}>
+                  {st.applied ? <span className="text-amber-200">moved {st.offset} s{st.scale && st.scale !== 1 ? `, framerate ×${st.scale}` : ''} (by {(st.basis?.length ? st.basis : [st.reference]).join(' + ')})</span>
+                    : st.verdict === 'in_sync' ? <span>in sync ({st.basis?.join(' + ')})</span>
+                    : st.verdict === 'review' ? <span className="text-amber-300">{st.note}</span>
+                    : <span>{st.note ?? `in sync with the ${st.reference}`}{st.offset && !st.verdict ? ` (${st.offset} s)` : ''}</span>}
+                </span>)
               : `${st.changed ?? 0} line${st.changed === 1 ? '' : 's'}`}
           </span>
         ))}

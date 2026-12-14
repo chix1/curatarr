@@ -17,7 +17,6 @@ import difflib
 import io
 import json
 import os
-import re
 import shutil
 import sys
 import zipfile
@@ -27,6 +26,8 @@ from pathlib import Path
 from . import db, events, jobs
 from .paths import map_path
 from .subtitles import analyse_text, similarity
+
+import numpy as np
 
 SUBCLEANER_ZIP = "https://codeload.github.com/KBlixt/subcleaner/zip/refs/heads/master"
 
@@ -318,36 +319,52 @@ def _full_score(v) -> bool:
         return False
 
 
-async def _reference(sub: dict) -> tuple[Path | None, str, bool, int | None]:
-    """Another subtitle of the same file to time against, timing only, so any language works.
-    Trusted, so the timing is fixed to match it, in this order:
-    an embedded text track (made for this very file), an external file the user said has the right
-    timing, and an external file Bazarr scored 100 % (a hash or full release match for this file).
-    Any other external file may be off itself, so then the difference is only reported and the
-    user picks which one is right."""
+async def _signals(sub: dict, cues: list) -> tuple[list[dict], dict]:
+    """Every timing signal for this subtitle: the file's other subtitles (trusted or not) and,
+    when no trusted subtitle gives a clear answer, the audio. Returns (signals, video info)."""
+    from . import syncsignal
     rows = await db.fetchall("SELECT * FROM subtitle WHERE media_file_id=? AND id<>? AND status='ok' AND forced=0 "
                              "ORDER BY kind='embedded' DESC, score DESC", (sub["media_file_id"], sub["id"]))
     f = await db.fetchone("SELECT * FROM media_file WHERE id=?", (sub["media_file_id"],))
     local = f.get("local_path") or map_path(f["plex_path"], await db.get_setting("path_mappings"))
-    for r in rows:
-        if r["kind"] == "embedded" and r.get("cache_path") and Path(r["cache_path"]).exists():
-            return Path(r["cache_path"]), f"embedded {(r['language'] or '').upper()} subtitle of this file", True, r["id"]
-    ext = [r for r in rows if r["kind"] == "external" and local and (Path(local).parent / r["ref"]).exists()]
-    for r in ext:
-        if r.get("timing_ok") and r["timing_ok"] == _stamp(r):
-            return Path(local).parent / r["ref"], f"{r['ref']} (you marked its timing as right)", True, r["id"]
-    if ext:
+    scores: dict = {}
+    if any(r["kind"] == "external" for r in rows):
         try:
             from . import bazarr
             scores = await asyncio.wait_for(bazarr.file_scores(sub["item_id"]), timeout=8)
         except Exception:  # noqa: BLE001 - no Bazarr or not in it: no scores
             scores = {}
-        for r in ext:
-            if _full_score((scores.get(r["ref"]) or {}).get("score")):
-                return Path(local).parent / r["ref"], f"{r['ref']} (Bazarr 100 %)", True, r["id"]
-        r = ext[0]
-        return Path(local).parent / r["ref"], f"the other external subtitle ({r['ref']})", False, r["id"]
-    return None, "", False, None
+    signals = []
+    for r in rows[:5]:
+        if r["kind"] == "embedded":
+            if not (r.get("cache_path") and Path(r["cache_path"]).exists()):
+                continue
+            path, name, trusted = Path(r["cache_path"]), f"embedded {(r['language'] or '').upper()} subtitle", True
+        else:
+            if not local or not (Path(local).parent / r["ref"]).exists():
+                continue
+            path = Path(local).parent / r["ref"]
+            if r.get("timing_ok") and r["timing_ok"] == _stamp(r):
+                name, trusted = f"{r['ref']} (you marked it right)", True
+            elif _full_score((scores.get(r["ref"]) or {}).get("score")):
+                name, trusted = f"{r['ref']} (Bazarr 100 %)", True
+            else:
+                name, trusted = r["ref"], False
+        try:
+            ref = syncsignal.timeline(_cues(path))
+        except Exception:  # noqa: BLE001 - unreadable: not a signal
+            continue
+        signals.append({"name": name, "kind": "subtitle", "trusted": trusted, "path": path, "ref_id": r["id"],
+                        "m": await syncsignal.measure_async(ref, cues)})
+    clear_trusted = any(s["trusted"] and syncsignal.confident(s["m"], "subtitle") for s in signals)
+    cfg = await db.get_setting("subtitle_autofix") or {}
+    if not clear_trusted and cfg.get("use_audio", True) and local and Path(local).exists():
+        speech = await syncsignal.audio_speech(f, Path(local))
+        if speech is not None:
+            signals.append({"name": "audio", "kind": "audio", "trusted": False,
+                            "path": next(syncsignal._cache().glob(f"{f['id']}-*.npz"), None), "ref_id": None,
+                            "m": await syncsignal.measure_async(speech, cues)})
+    return signals, {"local": local}
 
 
 async def choose_timing(job: jobs.Job, fix_id: int, choice: str) -> str:
@@ -426,33 +443,40 @@ async def propose(job: jobs.Job, sub_id: int) -> str:
         await step(2, "cleanit", "OCR errors", lambda f: ["cleanit", "-l", lang, "-t", "ocr", str(f)])
     await step(3, "cleanit", "Hearing-impaired cues", lambda f: ["cleanit", "-l", lang, "-t", "no-sdh", str(f)])
     await job.advance(1, message="ffsubsync")
-    ref, ref_name, trusted, ref_id = await _reference(sub)
-    sync = {"tool": "ffsubsync", "what": "Timing", "reference_id": ref_id}
-    if ref:
+    from . import syncsignal
+    signals, _ = await _signals(sub, _cues(current))
+    dec = syncsignal.decide(signals)
+    ref_sig = dec["target"]
+    sync = {"tool": "ffsubsync", "what": "Timing", "signals": [syncsignal.describe(x) for x in signals],
+            "verdict": dec["verdict"], "basis": dec["basis"], "note": dec["why"] or None,
+            "reference": ref_sig["name"] if ref_sig else None, "reference_id": ref_sig.get("ref_id") if ref_sig else None,
+            "trusted": bool(ref_sig and ref_sig.get("trusted")), "offset": dec["offset"], "scale": dec["scale"],
+            "applied": False, "changed": 0}
+    if dec["verdict"] == "review":
+        # The two sides, so you can pick: the other subtitle file if one of them is a file.
+        other = next((x for x in signals if x["name"] in dec["basis"] and x.get("ref_id")), None)
+        sync.update({"differs": True, "reference_id": other["ref_id"] if other else None,
+                     "reference": other["name"] if other else sync["reference"]})
+    elif dec["verdict"] == "shift" and ref_sig and ref_sig.get("path"):
         out_file = work / f"step4.{lang}.srt"
-        code, out = await _run(["ffsubsync", str(ref), "-i", str(current), "-o", str(out_file)], cwd=work, timeout=900)
-        off = re.search(r"offset seconds:\s*(-?[\d.]+)", out)
-        scale = re.search(r"framerate scale factor:\s*([\d.]+)", out)
-        sync.update({"reference": ref_name, "trusted": trusted,
-                     "offset": float(off.group(1)) if off else None, "scale": float(scale.group(1)) if scale else None})
+        code, out = await _run(["ffsubsync", str(ref_sig["path"]), "-i", str(current), "-o", str(out_file),
+                                "--max-offset-seconds", str(syncsignal.WINDOW_S)], cwd=work, timeout=1800)
         if code != 0 or not out_file.exists():
             sync["error"] = out[-400:]
-        elif not trusted:
-            sync["changed"] = 0
-            sync["applied"] = False
-            off_by = abs(sync["offset"] or 0) >= 0.25 or abs((sync["scale"] or 1) - 1) > 0.001
-            sync["differs"] = off_by
-            sync["note"] = ("Differs from the other subtitle; check in the lab and pick the one that is right" if off_by
-                            else "Matches the other subtitle")
-        elif abs(sync["offset"] or 0) >= 0.25 or abs((sync["scale"] or 1) - 1) > 0.001:
-            sync["changed"] = len(_cues(out_file))
-            sync["applied"] = True
-            current = out_file
         else:
-            sync["changed"] = 0
-            sync["applied"] = False
-    else:
-        sync["skipped"] = "no other subtitle of this file to compare with; check by eye in the lab"
+            # Check the result instead of trusting the tool: it must now fit the reference where it should.
+            ref_tl = (syncsignal.timeline(_cues(Path(ref_sig["path"]))) if ref_sig["kind"] == "subtitle"
+                      else np.load(ref_sig["path"])["speech"].astype(np.float32))
+            after = await syncsignal.measure_async(ref_tl, _cues(out_file))
+            sync["check"] = {k: after.get(k) for k in ("offset", "scale", "fit", "prominence")}
+            if after.get("usable") and abs(after["offset"]) < syncsignal.IN_SYNC_S and after["scale"] == 1.0:
+                sync.update({"applied": True, "changed": len(_cues(out_file))})
+                current = out_file
+            else:
+                sync.update({"verdict": "review", "differs": False,
+                             "note": f"ffsubsync's result does not fit the {ref_sig['name']} (off by {after.get('offset')} s); check by hand"})
+    elif dec["verdict"] == "unsure" and not signals:
+        sync["note"] = "Nothing to compare with (no other subtitle, no usable audio); left as it is"
     steps.append(sync)
 
     # alass: when part of the film is off by a different amount (a cut scene, another release),
@@ -460,11 +484,11 @@ async def propose(job: jobs.Job, sub_id: int) -> str:
     split = {"tool": "alass", "what": "Timing in parts"}
     if not alass_path().exists():
         split["skipped"] = "not installed (Settings → Subtitle tools)"
-    elif not (ref and trusted):
-        split["skipped"] = "needs an embedded subtitle of this file to compare with"
+    elif not (ref_sig and ref_sig.get("trusted") and ref_sig["kind"] == "subtitle" and dec["verdict"] in ("shift", "in_sync")):
+        split["skipped"] = "needs a trusted subtitle of this file to compare with"
     else:
         out_file = work / f"step5.{lang}.srt"
-        code, out = await _run([str(alass_path()), str(ref), str(current), str(out_file),
+        code, out = await _run([str(alass_path()), str(ref_sig["path"]), str(current), str(out_file),
                                 "--encoding-ref", "utf-8", "--encoding-inc", "utf-8"], cwd=work, timeout=900)
         if code != 0 or not out_file.exists():
             split["error"] = out[-400:]

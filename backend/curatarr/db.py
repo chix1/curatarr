@@ -162,7 +162,7 @@ DEFAULT_SETTINGS = {
     "verify_batch_size": 300,          # files checked against the disk per "Verify a batch" run
     "embedded_batch_size": 20,         # files whose embedded subtitles are read per nightly batch
     "subtitle_trash_days": 30,
-    "subtitle_autofix": {"max_changed_pct": 10, "max_removed_pct": 3, "max_offset_s": 5.0, "batch": 200},         # removed subtitle files are kept in /config/trash this long
+    "subtitle_autofix": {"max_offset_s": 120.0, "max_ads": 10, "min_kept_pct": 60, "max_other_pct": 2, "use_audio": True, "batch": 200},         # removed subtitle files are kept in /config/trash this long
 }
 
 _db: aiosqlite.Connection | None = None

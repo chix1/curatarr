@@ -129,4 +129,4 @@ async def overview(kind: str | None = None) -> dict:
         items = [{"id": t["id"], "poster_id": t["id"], "name": _title(t),
                   "detail": "; ".join(f"{f['file']}: " + ", ".join(x["language"].upper() for x in f["tracks"])
                                       + ("" if f["ready"] else f" ({f['why_not'].lower()})") for f in t["files"])} for t in em["titles"]]
-    return {"counts": counts, "items": items[:500], "total": len(items)}
+    return {"counts": counts, "items": items[:500], "total": len(items), "paused": await subauto.paused()}
