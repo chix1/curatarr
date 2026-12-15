@@ -67,6 +67,7 @@ def _meta(row: dict) -> dict:
         "child_count": row.get("childCount"),
         "leaf_count": row.get("leafCount"),
         "view_count": row.get("viewCount"),            # the Plex owner's views
+        "user_rating": row.get("userRating"),          # the owner's own stars, 0–10
         "last_viewed_at": row.get("lastViewedAt"),
         "viewed_leaf_count": row.get("viewedLeafCount"),
     }
@@ -379,6 +380,11 @@ async def full_sync(job: jobs.Job):
     except ServiceError as exc:
         await job.log("curatarr", f"Linking to Radarr/Sonarr failed: {exc}", level="warning")
     events.library_changed()
+    from . import watch
+    try:
+        await watch.sync(job)
+    except ServiceError as exc:
+        await job.log("plex", f"Reading Plex's watch history failed: {exc}", level="warning")
     # Follow up with the incremental technical scan.
     from . import scanner
     await job.message("Reading new and changed files")

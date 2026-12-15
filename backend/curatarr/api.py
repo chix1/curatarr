@@ -199,6 +199,8 @@ async def put_settings(body: dict = Body()):
             for k in ("window_start", "window_end"):
                 if k in value and not _re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(value[k])):
                     raise HTTPException(422, f"{k} must be HH:MM")
+            if "better_per_night" in value:
+                value["better_per_night"] = max(0, min(200, int(value["better_per_night"])))
         if key == "log_retention_days":
             value = max(1, min(365, int(value)))
         if key == "subtitle_languages":
@@ -826,6 +828,20 @@ async def dismiss_finding(body: dict = Body()):
     await db.commit()
     inbox.invalidate()
     return {"ok": True}
+
+
+@router.post("/fixes/better/{item_id}/grab")
+async def better_grab(item_id: int):
+    from . import better
+    return {"job_id": await _guarded(better.grab(item_id))}
+
+
+@router.post("/items/{item_id}/better")
+async def better_check_now(item_id: int):
+    """Search for a better release for one title now."""
+    from . import better
+    codes = {r["code"] for r in await db.fetchall("SELECT code FROM title_finding WHERE item_id=? AND code LIKE 'quality:%'", (item_id,))}
+    return {"found": await _guarded(better.check(item_id, codes or {"quality:low-bitrate"}))}
 
 
 @router.post("/items/{item_id}/check")

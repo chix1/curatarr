@@ -87,6 +87,10 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
   keeps its modification time, so nothing takes the edit for a new file. Listed under Fixes: unlabelled audio among
   several tracks, duplicated and commentary tracks, video codecs from before HD (MPEG-2, VC-1, Xvid), standard
   definition, and a bitrate far too low for the resolution and codec (bits per pixel)
+- [x] **Better releases** (Curate, night window): titles with a poor file are searched in Radarr/Sonarr – at most 20 a
+  night (adjustable), each at most every two weeks, series per season for season packs. A release that the profile
+  accepts, doesn't lower the custom-format score, has seeders, and is a higher quality, a much larger encode, or a
+  current codec becomes a proposal under Fixes with a Grab button. Nothing is downloaded on its own
 - [x] **Logs**: what Curatarr does, which program it asks (Plex, Radarr, Sonarr, Bazarr, Muxarr, ffmpeg, ffprobe,
   ffsubsync, mkvpropedit, subcleaner…), in which job and how long each step, tool run and request takes; Python's own
   warnings and errors with stack traces. Filters for warnings, errors, debug, program and job, a per-job "where the
@@ -154,7 +158,11 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
   codec, HDR, audio and subtitle languages, custom-format score, final lock. A live preview shows what matches and
   why. Matches wait a set number of days (optionally as a "Leaving soon" collection in Plex) and are then deleted,
   unmonitored, or unmonitored with the files deleted, by Radarr/Sonarr, optionally with an import list exclusion; a
-  limit per run, titles you keep and titles locked as final are never touched, and every action is in the history
+  limit per run, titles you keep and favourites are never touched, and every action is in the history.
+  Watch history counts every account on the Plex server (times watched, how many people, last watched by anyone),
+  read incrementally from Plex's history after each sync. "GB per hour of runtime" weighs storage against what it
+  holds. Favourites – locked as final, rated at least 4 stars by you in Plex, or tagged "keep" in Radarr/Sonarr (both
+  adjustable) – are protected from every rule
 - [x] **Damaged files** (Fixes): files Muxarr reports as broken (couldn't read part of it, truncated, shorter than
   it should be) get their own list. Replace has Radarr/Sonarr search, skips the release the damaged file came from
   and anything the profile turns down (for an episode with nothing on its own, season packs are tried), deletes

@@ -40,6 +40,22 @@ class PlexClient(ServiceClient):
             if not rows or start >= total:
                 break
 
+    async def history(self, since: int = 0, page_size: int = 500):
+        """Every account's plays, newest first, after `since` (epoch seconds)."""
+        start = 0
+        while True:
+            params = {"sort": "viewedAt:desc", "X-Plex-Container-Start": start, "X-Plex-Container-Size": page_size}
+            if since:
+                params["viewedAt>"] = since
+            data = await self.get("/status/sessions/history/all", params=params, timeout=120)
+            mc = data["MediaContainer"]
+            rows = mc.get("Metadata", []) or []
+            for row in rows:
+                yield row
+            start += len(rows)
+            if not rows or start >= mc.get("totalSize", mc.get("size", 0)):
+                break
+
     async def metadata(self, rating_key):
         data = await self.get(f"/library/metadata/{rating_key}", params={"includeGuids": 1})
         rows = data["MediaContainer"].get("Metadata", [])

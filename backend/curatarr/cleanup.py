@@ -139,6 +139,11 @@ FIELDS: dict[str, tuple] = {
     "duration": ("Length (minutes)", "Plex", "number", "movie", lambda c: (c["meta"].get("duration_ms") or 0) / 60000 or None),
     "view_count": ("Times watched (Plex owner)", "Plex", "number", "movie show",
                    lambda c: c["meta"].get("view_count") if c["item"]["kind"] == "movie" else c["meta"].get("viewed_leaf_count") or 0),
+    "plays_all": ("Times watched (everyone)", "Plex", "number", "movie show", lambda c: c["watch"].get("plays", 0)),
+    "viewers": ("People who watched it", "Plex", "number", "movie show", lambda c: c["watch"].get("viewers", 0)),
+    "last_watched_any": ("Last watched (anyone)", "Plex", "date", "movie show", lambda c: c["watch"].get("last")),
+    "user_rating": ("Your rating (Plex stars, 0–5)", "Plex", "number", "movie show",
+                    lambda c: c["meta"]["user_rating"] / 2 if c["meta"].get("user_rating") is not None else None),
     "last_viewed": ("Last watched (Plex owner)", "Plex", "date", "movie show", lambda c: _date(c["meta"].get("last_viewed_at"))),
     "watched": ("Watched (Plex owner)", "Plex", "bool", "movie show",
                 lambda c: bool(c["meta"].get("view_count")) if c["item"]["kind"] == "movie"
@@ -174,6 +179,7 @@ FIELDS: dict[str, tuple] = {
     "seasons": ("Seasons", "Sonarr", "number", "show", lambda c: _num(c["arr"].get("seasons"))),
     # Curatarr
     "size_gb": ("Size on disk (GB)", "Files", "number", "movie show", lambda c: round(c["size"] / 1e9, 2) if c["size"] else None),
+    "gb_per_hour": ("GB per hour of runtime", "Files", "number", "movie show", lambda c: _per_hour(c)),
     "resolution": ("Resolution (2160p, 1080p …)", "Files", "text", "movie show", lambda c: c["files"].get("resolution")),
     "video_codec": ("Video codec", "Files", "text", "movie show", lambda c: c["files"].get("video_codec")),
     "dynamic_range": ("Dynamic range (SDR, HDR10, DV …)", "Files", "text", "movie show", lambda c: c["files"].get("dynamic_range")),
@@ -181,6 +187,7 @@ FIELDS: dict[str, tuple] = {
     "subtitle_languages": ("Subtitle languages", "Files", "list", "movie show", lambda c: c["files"].get("subs") or []),
     "cf_score": ("Custom format score", "Files", "number", "movie", lambda c: _num(c["item"].get("arr_cf_score"))),
     "final": ("Locked as final", "Curatarr", "bool", "movie show", lambda c: c["final"]),
+    "favourite": ("A favourite (stars, tag or final)", "Curatarr", "bool", "movie show", lambda c: bool(c.get("favourite"))),
 }
 
 OPS = {
@@ -295,6 +302,16 @@ def evaluate(sections: list[dict], ctx: dict) -> tuple[bool, list[str]]:
 
 # ---------------------------------------------------------------- titles
 
+def _per_hour(c) -> float | None:
+    """Storage against what it holds: size divided by running time (a series: all its episodes)."""
+    ms = (c.get("runtime_s") or 0) * 1000          # the files' own length; Plex's as a fallback
+    if not ms:
+        ms = c["meta"].get("duration_ms") or 0
+        if c["item"]["kind"] == "show":
+            ms *= c["meta"].get("leaf_count") or 0
+    return round(c["size"] / 1e9 / (ms / 3_600_000), 2) if c["size"] and ms else None
+
+
 async def contexts(kind: str) -> list[dict]:
     """Everything the fields read, for every movie or every series. Titles already removed (still in
     Curatarr until the next sync with Plex) are left out."""
@@ -303,12 +320,12 @@ async def contexts(kind: str) -> list[dict]:
     items = [i for i in await db.fetchall("SELECT * FROM item WHERE kind=?", (kind,)) if i["id"] not in gone]
     finals = {r["item_id"] for r in await db.fetchall("SELECT item_id FROM final_lock")}
     if kind == "movie":
-        files = await db.fetchall("SELECT item_id, size, resolution, video_codec, dynamic_range, audio_langs, sub_all_langs FROM media_file")
+        files = await db.fetchall("SELECT item_id, size, duration, resolution, video_codec, dynamic_range, audio_langs, sub_all_langs FROM media_file")
         owner = {}
         for f in files:
             owner.setdefault(f["item_id"], []).append(f)
     else:
-        files = await db.fetchall("SELECT e.parent_id AS item_id, mf.size, mf.resolution, mf.video_codec, mf.dynamic_range, "
+        files = await db.fetchall("SELECT e.parent_id AS item_id, mf.size, mf.duration, mf.resolution, mf.video_codec, mf.dynamic_range, "
                                   "mf.audio_langs, mf.sub_all_langs, e.id AS ep FROM media_file mf JOIN item e ON e.id=mf.item_id "
                                   "WHERE e.kind='episode'")
         owner = {}
@@ -318,6 +335,9 @@ async def contexts(kind: str) -> list[dict]:
         for r in await db.fetchall("SELECT e.parent_id, count(*) AS n, sum(fl.item_id IS NOT NULL) AS f FROM item e "
                                    "LEFT JOIN final_lock fl ON fl.item_id=e.id WHERE e.kind='episode' GROUP BY e.parent_id"):
             finals_by_show[r["parent_id"]] = r["n"] and r["n"] == r["f"]
+    from . import watch
+    watched = await watch.summary()
+    fav = {**FAVOURITE_DEFAULTS, **(await db.get_setting("cleanup_favourites") or {})}
     out = []
     for it in items:
         fs = owner.get(it["id"], [])
@@ -327,12 +347,33 @@ async def contexts(kind: str) -> list[dict]:
         first = fs[0] if fs else {}
         out.append({
             "item": it, "meta": json.loads(it.get("meta") or "{}"), "arr": json.loads(it.get("arr_meta") or "{}"),
+            "watch": watched.get(str(it.get("plex_key")), {}),
             "size": sum(f["size"] or 0 for f in fs),
+            "runtime_s": sum(float(f["duration"] or 0) for f in fs),
             "files": {"resolution": first.get("resolution"), "video_codec": first.get("video_codec"),
                       "dynamic_range": first.get("dynamic_range"), "audio": langs("audio_langs"), "subs": langs("sub_all_langs")},
             "final": (it["id"] in finals) if kind == "movie" else bool(finals_by_show.get(it["id"])),
         })
+    for c in out:
+        c["favourite"] = favourite(c, fav)
     return out
+
+
+FAVOURITE_DEFAULTS = {"stars": 4.0, "tags": ["keep"]}
+
+
+def favourite(c: dict, fav: dict) -> str | None:
+    """Why a title is one of your favourites, or None. Favourites are never queued by any rule."""
+    if c["final"]:
+        return "locked as final"
+    ur = c["meta"].get("user_rating")
+    if ur is not None and fav.get("stars") and ur / 2 >= float(fav["stars"]):
+        return f"you gave it {ur / 2:g} stars"
+    tags = {t.lower() for t in c["arr"].get("tags") or []}
+    hit = [t for t in fav.get("tags") or [] if t.lower() in tags]
+    if hit:
+        return f"tagged “{hit[0]}”"
+    return None
 
 
 def _brief(ctx: dict) -> dict:
@@ -359,8 +400,9 @@ async def preview(rule: dict, limit: int = 1000) -> dict:
         ok, why = evaluate(rule.get("sections") or [], c)
         if not ok:
             continue
-        final = bool(rule.get("protect_final", 1) and c["final"])
-        matched.append({**_brief(c), "reasons": why, "kept": c["item"]["id"] in kept, "final": final})
+        final = bool(rule.get("protect_final", 1) and c["favourite"])
+        matched.append({**_brief(c), "reasons": why, "kept": c["item"]["id"] in kept, "final": final,
+                        "protected_why": c["favourite"] if final else None})
     live = [m for m in matched if not m["kept"] and not m["final"]]
     matched.sort(key=lambda m: (m["kept"] or m["final"], m["title"].lower()))
     return {"count": len(live), "size": sum(m["size"] or 0 for m in live), "protected": len(matched) - len(live),
@@ -665,7 +707,7 @@ async def run(job: jobs.Job, rule_id: int | None = None) -> str:
         matched = {}
         for c in ctxs:
             ok, why = evaluate(g["sections"], c)
-            if ok and c["item"]["id"] not in kept and not (g["protect_final"] and c["final"]):
+            if ok and c["item"]["id"] not in kept and not (g["protect_final"] and c["favourite"]):
                 matched[c["item"]["id"]] = (why, c["size"])
         old = {r["item_id"]: r for r in await db.fetchall("SELECT * FROM cleanup_queue WHERE rule_id=?", (g["id"],))}
         stmts = [("DELETE FROM cleanup_queue WHERE rule_id=? AND item_id=?", (g["id"], i)) for i in old if i not in matched]
@@ -720,6 +762,7 @@ async def overview() -> dict:
     return {"rules": await rules(), "queued": q["n"], "queued_size": q["size"], "handled_30d": h["n"], "freed_30d": h["freed"],
             "fields": [{"key": k, "label": v[0], "group": v[1], "type": v[2], "kinds": v[3].split()} for k, v in FIELDS.items()],
             "ops": {t: [{"key": k, "label": lbl} for k, lbl in ops] for t, ops in OPS.items()}, "actions": ACTIONS,
+            "favourites": {**FAVOURITE_DEFAULTS, **(await db.get_setting("cleanup_favourites") or {})},
             "has": {"radarr": bool(await library.connections("radarr")), "sonarr": bool(await library.connections("sonarr"))}}
 
 

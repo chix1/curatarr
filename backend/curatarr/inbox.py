@@ -282,3 +282,21 @@ async def set_findings(item_id: int, findings: list[dict], version: str):
             (item_id, f["code"], f["group"], f["severity"], f["label"], f.get("detail"), json.dumps(f.get("actions") or []),
              version, dismissed, now))
     invalidate()
+
+
+async def put_finding(item_id: int, f: dict):
+    """Add or update one finding, leaving the title's others alone."""
+    import json
+    from datetime import datetime, timezone
+    await db.execute(
+        "INSERT INTO title_finding (item_id, code, grp, severity, label, detail, actions, dismissed, found_at) VALUES (?,?,?,?,?,?,?,0,?) "
+        "ON CONFLICT(item_id, code) DO UPDATE SET grp=excluded.grp, severity=excluded.severity, label=excluded.label, "
+        "detail=excluded.detail, actions=excluded.actions, dismissed=0",
+        (item_id, f["code"], f["group"], f["severity"], f["label"], f.get("detail"), json.dumps(f.get("actions") or []),
+         datetime.now(timezone.utc).isoformat(timespec="seconds")))
+    invalidate()
+
+
+async def drop_finding(item_id: int, code: str):
+    await db.execute("DELETE FROM title_finding WHERE item_id=? AND code=?", (item_id, code))
+    invalidate()

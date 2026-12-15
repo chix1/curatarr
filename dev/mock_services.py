@@ -56,6 +56,8 @@ def movie_row(m):
     if "match" in e:
         row.update(e["match"])
     row["Field"] = [{"name": n, "locked": True} for n in e.get("locks", [])]
+    if m["ratingKey"] == "101":
+        row["userRating"] = 10.0          # five stars from the owner
     return row
 
 
@@ -281,6 +283,24 @@ def tc_stop(session: str = ""):
     if session == "leftover-1":
         LEFTOVER["on"] = False
     return Response(status_code=200)
+
+
+# Watch history of every account on the server: (ratingKey, grandparentRatingKey, accountID, viewedAt).
+HISTORY = [("101", None, 1, 1765000000), ("101", None, 2, 1765100000), ("101", None, 1, 1766000000),
+           ("2011" + "01", "201", 3, 1764000000), ("102", None, 2, 1600000000)]
+
+
+@plex.get("/status/sessions/history/all")
+def history_all(request: Request):
+    q = request.query_params
+    since = int(q.get("viewedAt>", 0) or 0)
+    rows = [{"historyKey": f"/status/sessions/history/{i}", "ratingKey": k, "key": f"/library/metadata/{k}",
+             "type": "episode" if g else "movie", "viewedAt": t, "accountID": a,
+             **({"grandparentRatingKey": g, "grandparentKey": f"/library/metadata/{g}"} if g else {})}
+            for i, (k, g, a, t) in enumerate(HISTORY) if t > since]
+    rows.sort(key=lambda r: -r["viewedAt"])
+    start, size = int(q.get("X-Plex-Container-Start", 0)), int(q.get("X-Plex-Container-Size", 100))
+    return {"MediaContainer": {"size": len(rows[start:start + size]), "totalSize": len(rows), "Metadata": rows[start:start + size]}}
 
 
 @plex.get("/status/sessions")

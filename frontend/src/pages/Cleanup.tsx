@@ -16,10 +16,10 @@ type Rule = {
   last_result?: { matched: number; added: number; left: number; handled: number; failed: number; freed: number } | null
 }
 type Field = { key: string; label: string; group: string; type: string; kinds: string[] }
-type Overview = { rules: Rule[]; queued: number; queued_size: number; handled_30d: number; freed_30d: number; fields: Field[]
+type Overview = { favourites: { stars: number; tags: string[] }; rules: Rule[]; queued: number; queued_size: number; handled_30d: number; freed_30d: number; fields: Field[]
   ops: Record<string, { key: string; label: string }[]>; actions: Record<string, string>; has: { radarr: boolean; sonarr: boolean } }
 type Match = { id: number; title: string; year?: number; kind: string; size?: number; in_arr: boolean; reasons: string[]; due?: string; matched_at?: string
-  kept?: boolean; kept_everywhere?: boolean; final?: boolean; resolution?: string | null; imdb?: number | null; votes?: number | null; rating?: number | null }
+  kept?: boolean; kept_everywhere?: boolean; final?: boolean; protected_why?: string | null; resolution?: string | null; imdb?: number | null; votes?: number | null; rating?: number | null }
 type Preview = { count: number; size: number; protected: number; kept: number; not_in_arr: number; of: number; items: Match[] }
 type History = { id: number; at: string; rule_name?: string; item_id: number; title: string; year?: number; action: string; list_exclusion: number; size?: number; ok: number; detail: string; by: string }
 
@@ -157,6 +157,27 @@ function RuleCard({ r, ov }: { r: Rule; ov: Overview }) {
 
 // ---------------------------------------------------------------- editor
 
+function Favourites({ fav }: { fav: { stars: number; tags: string[] } }) {
+  const qc = useQueryClient()
+  const save = useMutation({
+    mutationFn: (v: { stars: number; tags: string[] }) => api('/settings', { method: 'PUT', json: { cleanup_favourites: v } }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['cleanup'] }); qc.invalidateQueries({ queryKey: ['cleanup-preview'] }) },
+  })
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-1.5 pl-1 text-xs text-zinc-500" title="Applies to every rule">
+      Locked as final, rated at least
+      <input type="number" min={0} max={5} step={0.5} defaultValue={fav.stars} key={'st' + fav.stars}
+        onBlur={(e) => Number(e.target.value) !== fav.stars && save.mutate({ ...fav, stars: Number(e.target.value) })}
+        className="w-14 rounded border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 text-right text-zinc-100" />
+      stars in Plex, or tagged
+      <input defaultValue={fav.tags.join(', ')} key={'tg' + fav.tags.join()}
+        onBlur={(e) => { const tags = e.target.value.split(',').map((t) => t.trim()).filter(Boolean); if (tags.join() !== fav.tags.join()) save.mutate({ ...fav, tags }) }}
+        className="w-32 rounded border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 text-zinc-100" />
+      in Radarr/Sonarr
+    </div>
+  )
+}
+
 function Editor({ ov, draft, setDraft, close }: { ov: Overview; draft: Rule; setDraft: (r: Rule) => void; close: () => void }) {
   const qc = useQueryClient()
   const fields = ov.fields.filter((f) => f.kinds.includes(draft.kind))
@@ -265,7 +286,10 @@ function Editor({ ov, draft, setDraft, close }: { ov: Overview; draft: Rule; set
                 <span className="text-xs text-zinc-400">At most per run</span>
                 <input type="number" min={1} value={draft.max_per_run} onChange={(e) => set({ max_per_run: Number(e.target.value) })} className="mt-1 w-24 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1.5" />
               </label>
-              <Toggle on={!!draft.protect_final} set={(v) => set({ protect_final: v })} label="Never touch titles locked as final" />
+              <div>
+                <Toggle on={!!draft.protect_final} set={(v) => set({ protect_final: v })} label="Never touch favourites" />
+                <Favourites fav={ov.favourites} />
+              </div>
               <Toggle on={!!draft.plex_collection} set={(v) => set({ plex_collection: v })} label="Show the queue as a collection in Plex" hint="Like Maintainerr's “Leaving soon”, on the home screen." />
               {!!draft.plex_collection && (
                 <input value={draft.collection_title ?? ''} onChange={(e) => set({ collection_title: e.target.value })} placeholder={`Collection name (${draft.name || 'Leaving soon'})`}
@@ -296,7 +320,7 @@ function Editor({ ov, draft, setDraft, close }: { ov: Overview; draft: Rule; set
             {pv.data && (
               <span className="pb-0.5 text-sm text-zinc-400">
                 <span className="text-zinc-100">{pv.data.count}</span> of {pv.data.of} would go · {formatBytes(pv.data.size) || '0 B'}
-                {pv.data.protected > 0 && <span className="text-zinc-500"> · {pv.data.protected} kept or locked as final</span>}
+                {pv.data.protected > 0 && <span className="text-zinc-500"> · {pv.data.protected} kept or favourites</span>}
                 {pv.data.not_in_arr > 0 && <span className="text-zinc-500"> · {pv.data.not_in_arr} not in {draft.kind === 'movie' ? 'Radarr' : 'Sonarr'} (never deleted)</span>}
               </span>
             )}
@@ -468,7 +492,7 @@ function Poster({ m, onToggle, kindName, showDue, selected, onSelect }: {
   const left = daysLeft(m.due)
   return (
     <div className="group relative">
-      <button onClick={() => onToggle(m)} disabled={m.final} title={m.final ? 'Locked as final: never touched' : m.kept ? 'Kept – click to let it go' : `${m.reasons.join('\n')}\n\nClick to keep`}
+      <button onClick={() => onToggle(m)} disabled={m.final} title={m.final ? `A favourite (${m.protected_why ?? 'locked as final'}): never touched` : m.kept ? 'Kept – click to let it go' : `${m.reasons.join('\n')}\n\nClick to keep`}
         className={clsx('relative block aspect-[2/3] w-full overflow-hidden rounded-xl bg-zinc-900 text-left ring-1 transition',
           selected ? 'ring-2 ring-red-500' : out ? 'ring-emerald-500/40' : 'ring-zinc-800 hover:ring-2 hover:ring-amber-500/70', m.final && 'cursor-default')}>
         {!err

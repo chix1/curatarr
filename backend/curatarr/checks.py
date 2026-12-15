@@ -155,4 +155,8 @@ async def check_title(item_id: int, job=None) -> dict:
                                        f"(below {LOW_BPP[codec]}); likely blocky or smeared in dark and busy scenes",
                              "actions": replace})
     await inbox.set_findings(item_id, findings, await curate._version(item_id))
+    if not any(f["code"].startswith("quality:") for f in findings):
+        # A good file now (replaced, say): an old proposal of a better release no longer applies.
+        await inbox.drop_finding(item_id, "replace:better")
+        await db.execute("DELETE FROM better_check WHERE item_id=?", (item_id,))
     return {"fixed": fixed, "findings": findings}

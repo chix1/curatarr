@@ -4,7 +4,7 @@ import { Moon, Play, Settings2, Sun } from 'lucide-react'
 import clsx from 'clsx'
 import { api } from '../lib/api'
 
-type Cfg = { enabled: boolean; window_start: string; window_end: string; batch: number; bazarr_search: boolean; replace_damaged: boolean }
+type Cfg = { enabled: boolean; window_start: string; window_end: string; batch: number; bazarr_search: boolean; replace_damaged: boolean; better_search: boolean; better_per_night: number }
 type Overview = {
   total: number; seen: number; curated: number; in_window: boolean; settings: Cfg
   counts: Record<string, Record<'done' | 'waiting' | 'needs_you' | 'later' | 'failed', number>>
@@ -86,6 +86,12 @@ export function CuratePanel() {
           </label>
           <label className="flex items-center gap-2" title="A file Muxarr found damaged is replaced through Radarr/Sonarr: deleted only when a replacement is there, subtitles kept">
             <input type="checkbox" checked={c.replace_damaged} onChange={(e) => set({ replace_damaged: e.target.checked })} className="accent-amber-500" />Replace damaged files on its own
+          </label>
+          <label className="flex items-center gap-2" title="Titles with a poor file (old codec, SD, very low bitrate) are searched in Radarr/Sonarr at night, each at most every two weeks. A clearly better release becomes a proposal under Fixes; nothing is grabbed on its own.">
+            <input type="checkbox" checked={c.better_search} onChange={(e) => set({ better_search: e.target.checked })} className="accent-amber-500" />Look for better releases, at most
+            <input type="number" min={0} max={200} defaultValue={c.better_per_night} key={'n' + c.better_per_night}
+              onBlur={(e) => Number(e.target.value) !== c.better_per_night && set({ better_per_night: Number(e.target.value) })}
+              className="w-16 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-right text-zinc-100" />a night
           </label>
           {d.automation.enabled && d.automation.replaced_still_on.length === 0 && (
             <button onClick={() => takeover.mutate(true)} className="text-xs text-zinc-500 hover:text-zinc-300">Turn the separate automations back on</button>
