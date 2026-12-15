@@ -813,6 +813,28 @@ async def get_matches(item_id: int, title: str | None = None, year: int | None =
     return await _guarded(metadata.search_matches(item_id, title, year))
 
 
+@router.get("/inbox")
+async def get_inbox(fresh: bool = False):
+    from . import inbox
+    return await inbox.overview(fresh)
+
+
+@router.post("/fixes/findings/dismiss")
+async def dismiss_finding(body: dict = Body()):
+    from . import inbox
+    await db.execute("UPDATE title_finding SET dismissed=1 WHERE id=?", (int(body.get("id") or 0),))
+    await db.commit()
+    inbox.invalidate()
+    return {"ok": True}
+
+
+@router.post("/items/{item_id}/check")
+async def check_item(item_id: int):
+    """Run the track and quality checks on one title now."""
+    from . import checks
+    return await _guarded(checks.check_title(item_id))
+
+
 @router.post("/items/{item_id}/match-arr")
 async def post_match_arr(item_id: int, body: dict = Body()):
     from . import metadata

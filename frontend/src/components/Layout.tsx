@@ -1,6 +1,6 @@
 import { NavLink } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Workflow, ScrollText, Activity, CalendarDays, CalendarClock, Captions, Clapperboard, FlaskConical, Eraser, GitCompareArrows, Pause, Play, Settings, Square, Tv, Wrench } from 'lucide-react'
+import { ScrollText, Activity, CalendarDays, CalendarClock, Clapperboard, FlaskConical, Eraser, Pause, Play, Settings, Square, Tv, Wrench } from 'lucide-react'
 import clsx from 'clsx'
 import { api, type Job } from '../lib/api'
 import type { ReactNode } from 'react'
@@ -8,9 +8,6 @@ import type { ReactNode } from 'react'
 const nav = [
   { to: '/movies', label: 'Movies', icon: Clapperboard },
   { to: '/series', label: 'Series', icon: Tv },
-  { to: '/curate', label: 'Curate', icon: Workflow },
-  { to: '/subtitles', label: 'Subtitles', icon: Captions },
-  { to: '/unmatched', label: 'Unmatched', icon: GitCompareArrows },
   { to: '/fixes', label: 'Fixes', icon: Wrench },
   { to: '/cleanup', label: 'Clean-up', icon: Eraser },
   { to: '/activity', label: 'Activity', icon: Activity },
@@ -22,6 +19,8 @@ const nav = [
 ]
 
 export default function Layout({ children, connected }: { children: ReactNode; connected: boolean }) {
+  const inbox = useQuery({ queryKey: ['inbox'], queryFn: () => api<{ total: number }>('/inbox'), refetchInterval: 60000 })
+  const fixes = inbox.data?.total ?? 0
   return (
     <div className="flex min-h-screen">
       <aside className="fixed inset-y-0 left-0 z-30 flex w-56 flex-col border-r border-zinc-800/80 bg-zinc-900/60 backdrop-blur">
@@ -35,6 +34,7 @@ export default function Layout({ children, connected }: { children: ReactNode; c
               'flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition',
               isActive ? 'bg-amber-500/15 text-amber-400' : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100')}>
               <Icon size={18} />{label}
+              {to === '/fixes' && fixes > 0 && <span className="ml-auto rounded-full bg-amber-500/20 px-1.5 text-[11px] text-amber-300">{fixes}</span>}
             </NavLink>
           ))}
         </nav>

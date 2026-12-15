@@ -73,8 +73,20 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
   replaced embedded tracks), picture (colour info; audio without a language is listed) and verify (read again, tell
   Plex). Each stage is remembered per version of the file; a changed file starts again where it matters. Stages
   that rewrite a file run only inside a night window you set (01:00–07:00 by default, in the container's TZ), one
-  at a time at the lowest priority, never on hard-linked files. What a stage can't decide goes to one list: Curate →
-  Needs you. "Let Curate take over" switches off the automations it does the work of (and back)
+  at a time at the lowest priority, never on hard-linked files. What a stage can't decide goes to Fixes.
+  "Let Curate take over" switches off the automations it does the work of (and back)
+- [x] **Fixes**: one list of the titles that need you, instead of five pages. Each row is a poster and every
+  problem the title has – wrong Plex match, damaged file, missing or poor subtitle, proposal to look at, colour info,
+  unlabelled audio, worth replacing, where Curate stopped – each with the action that fixes it right on the row
+  (Match to Radarr, Replace, Search Bazarr, Save, Remux, Ignore, Not a problem) or a link to the tab where it's fixed.
+  A series is one row; problems shared by its episodes are counted. Filters per kind of problem with the bulk
+  actions for that kind; Curate's progress and night-window settings sit at the top
+- [x] **Tracks and quality** (a Curate step): in the MKV header, instantly and without touching picture or sound, a
+  file's only audio track with no language gets the title's original language from Radarr/Sonarr, exactly one audio
+  track is default (the first in the original language), and ordinary subtitles are no longer forced on. The file
+  keeps its modification time, so nothing takes the edit for a new file. Listed under Fixes: unlabelled audio among
+  several tracks, duplicated and commentary tracks, video codecs from before HD (MPEG-2, VC-1, Xvid), standard
+  definition, and a bitrate far too low for the resolution and codec (bits per pixel)
 - [x] **Logs**: what Curatarr does, which program it asks (Plex, Radarr, Sonarr, Bazarr, Muxarr, ffmpeg, ffprobe,
   ffsubsync, mkvpropedit, subcleaner…), in which job and how long each step, tool run and request takes; Python's own
   warnings and errors with stack traces. Filters for warnings, errors, debug, program and job, a per-job "where the

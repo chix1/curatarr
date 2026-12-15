@@ -55,6 +55,16 @@ async def catch_up():
 app = FastAPI(title="Curatarr", version=__version__, lifespan=lifespan)
 app.include_router(router)
 
+
+@app.middleware("http")
+async def _fresh_inbox(request, call_next):
+    """Anything that changes something (a button, a webhook) makes the Fixes list re-gather."""
+    response = await call_next(request)
+    if request.method != "GET":
+        from . import inbox
+        inbox.invalidate()
+    return response
+
 if (STATIC / "assets").exists():
     app.mount("/assets", StaticFiles(directory=STATIC / "assets"), name="assets")
 

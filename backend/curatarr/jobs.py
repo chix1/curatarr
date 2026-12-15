@@ -131,6 +131,8 @@ async def start(kind: str, title: str, fn, *, item_id=None, exclusive=True, auto
         await db.execute(
             "UPDATE job SET status=?, message=coalesce(?, message), progress=CASE WHEN ?='done' THEN 1 ELSE progress END, "
             "finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (status, msg, status, job_id))
+        from . import inbox
+        inbox.invalidate()
         await job._push(force=True)
 
     _tasks[job_id] = asyncio.create_task(runner())

@@ -79,6 +79,7 @@ function onJob(qc: QueryClient, job: Job) {
   if (job.status !== 'running' && job.status !== 'paused') {
     qc.invalidateQueries({ queryKey: ['stats'] })
     qc.invalidateQueries({ queryKey: ['automations'] })
+    qc.invalidateQueries({ queryKey: ['inbox'] })
   }
 }
 

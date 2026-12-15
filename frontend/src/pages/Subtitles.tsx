@@ -70,7 +70,7 @@ export default function Subtitles() {
         <Tile label="Approved" value={o?.approved} tone="good" active={approvedOnly && !special} onClick={() => set({ approved: '1', band: ALL, auto: null, issue: null })} />
         {Object.entries(o?.missing ?? {}).map(([l, n]) => (
           <Tile key={l} label={`Missing ${l.toUpperCase()}`} value={n} tone={n ? 'bad' : 'good'}
-            onClick={n ? () => navigate(`/fixes?sub=missing&lang=${l}`) : undefined} />
+            onClick={n ? () => navigate(`/fixes/details?sub=missing&lang=${l}`) : undefined} />
         ))}
         <Tile label="Proposals to review" value={reviewQ.data?.proposals.length} tone={reviewQ.data?.proposals.length ? 'warn' : 'good'}
           hint={reviewQ.data?.auto_saved ? `${reviewQ.data.auto_saved} auto-saved` : undefined}

@@ -242,7 +242,10 @@ async def s_tracks(c: _Ctx):
         if not c.window:
             return "later", "Removing replaced embedded subtitles waits for the night window"
         await subembed.strip(_Quiet(c.job), c.id)
-    return "done", None
+    # Flags and languages in the header (instant), and what's worth a look goes to Fixes.
+    from . import checks
+    res = await checks.check_title(c.id, c.job)
+    return "done", "; ".join(res["fixed"]) or None
 
 
 async def s_picture(c: _Ctx):
@@ -265,17 +268,26 @@ async def s_picture(c: _Ctx):
         elif cl["status"] == "hardlinked":
             return "waiting", "Still hard-linked to a torrent"
         elif cl["status"] == "unsupported":
-            notes.append(cl["reason"])
+            pass                      # listed under Fixes by the colour check; nothing Curate can do
         v = f.get("video") or {}
         if (v.get("deep") or {}).get("dv_rpu") and v.get("dv_profile") is None:
-            notes.append("Dolby Vision in the stream but not signalled in the container")
-    for f in await db.fetchall("SELECT audio FROM media_file WHERE item_id=?", (c.id,)):
-        unknown = [a for a in json.loads(f["audio"] or "[]") if not a.get("language")]
-        if unknown:
-            notes.append(f"{len(unknown)} audio track{'s' if len(unknown) != 1 else ''} with no language")
-    if notes:
-        return "needs_you", "; ".join(dict.fromkeys(notes))
-    return "done", None
+            notes.append({"code": f"picture:dv-unsignalled:{f['id']}", "group": "picture", "severity": "warning",
+                          "label": "Dolby Vision not signalled",
+                          "detail": f"{Path(f['plex_path']).name}: Dolby Vision data is in the video but the container doesn't say so, "
+                                    "so Plex shows it as HDR10 at most. A new release (or a remux with dovi_tool) fixes it.",
+                          "actions": [{"label": "Find a better release", "to": f"/item/{c.id}?tab=replace"}]})
+    # Not stops: the title goes on to Verify, and what needs a decision is listed under Fixes.
+    from . import inbox
+    old = [r["code"] for r in await db.fetchall("SELECT code FROM title_finding WHERE item_id=? AND code LIKE 'picture:%'", (c.id,))]
+    for code in old:
+        if code not in [n["code"] for n in notes]:
+            await db.execute("DELETE FROM title_finding WHERE item_id=? AND code=?", (c.id, code))
+    for n in notes:
+        await db.execute("INSERT INTO title_finding (item_id, code, grp, severity, label, detail, actions, version) VALUES (?,?,?,?,?,?,?,?) "
+                         "ON CONFLICT(item_id, code) DO UPDATE SET detail=excluded.detail",
+                         (c.id, n["code"], n["group"], n["severity"], n["label"], n["detail"], json.dumps(n["actions"]), await _version(c.id)))
+    inbox.invalidate()
+    return "done", f"{len(notes)} listed under Fixes" if notes else None
 
 
 async def s_verify(c: _Ctx):

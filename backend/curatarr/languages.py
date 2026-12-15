@@ -41,3 +41,14 @@ def normalize(code: str | None) -> str | None:
 
 def is_language_token(token: str) -> bool:
     return normalize(token) is not None
+
+
+_ISO1_TO_2 = {}
+for _three, _one in _ISO2_TO_1.items():
+    _ISO1_TO_2.setdefault(_one, _three)          # the first listed is the bibliographic code MKV uses
+
+
+def to_iso2(code: str | None) -> str | None:
+    """ISO 639-1 (or a name) → the three-letter code Matroska's language field uses."""
+    one = normalize(code)
+    return _ISO1_TO_2.get(one) if one else None
