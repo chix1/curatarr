@@ -99,9 +99,10 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
   save at least 25 %; `ab-av1 encode` then encodes the whole file at that CRF – the picture only, audio, subtitles and
   fonts copied. Curatarr picks candidates, runs it in the night window or when you press "Test now" / "Shrink now",
   checks the new file (same length, same streams, smaller) before swapping it in, keeps the original a week for Undo,
-  and tells Radarr/Sonarr and Plex. ab-av1 needs ffmpeg with VMAF (libvmaf); without it nothing is shrunk and the
-  settings say so. HDR files, Dolby Vision, files still shared with a torrent and – unless allowed – titles locked as
-  final are left alone. "Look for smaller releases" asks Radarr/Sonarr for the same quality at most 60 % of the size
+  and tells Radarr/Sonarr and Plex. The image ships ffmpeg 8.1 from BtbN/FFmpeg-Builds (the build ab-av1's own
+  Dockerfile uses) because ab-av1 needs VMAF; the image build fails if VMAF, SVT-AV1 or x265 is missing. HDR10 is kept
+  (signalling, mastering display and light levels, verified); Dolby Vision, HDR10+, HLG, files still shared with a
+  torrent and – unless allowed – titles locked as final are left alone. "Look for smaller releases" asks Radarr/Sonarr for the same quality at most 60 % of the size
 - [x] **Metadata gaps** (Curate, Identify): fields Plex has left empty – summary, year, release date, genres,
   studio, content rating – are filled from Radarr/Sonarr and locked; nothing with a value or a lock is changed.
   A title without a poster is listed under Fixes

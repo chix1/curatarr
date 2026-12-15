@@ -13,7 +13,9 @@ What Curatarr does around it: picks candidates, runs it in the night window (or 
 "Test now" / "Shrink now"), checks the new file before swapping it in (same length, same streams, really
 smaller), keeps the original beside it for Undo, and tells Radarr/Sonarr and Plex.
 
-Never touched: Dolby Vision, HDR10+ and – until verified with ab-av1 – any HDR file; files still
+HDR10 is kept: ffmpeg passes the BT.2020/PQ signalling, the mastering display and the light levels
+into the AV1 stream and the MKV header (verified with ab-av1 0.12.0 and ffmpeg 8.1). Never touched:
+Dolby Vision and HDR10+ (their dynamic metadata wouldn't survive), HLG (not verified); files still
 shared with a torrent; titles locked as final (unless allowed). Without VMAF in ffmpeg (ab-av1 needs it)
 nothing is shrunk: there is no fallback measure.
 """
@@ -166,8 +168,8 @@ async def candidates(cfg: dict) -> list[dict]:
             continue                          # tested, done or unsuitable for this version – or you undid it
         v = json.loads(f["video"] or "{}")
         codec = v.get("codec")
-        if not codec or codec in MODERN or _hdr_kind(v):
-            continue                          # HDR: not until HDR passes through ab-av1 is verified
+        if not codec or codec in MODERN or _hdr_kind(v) not in (None, "hdr10"):
+            continue                          # DV / HDR10+ wouldn't survive; HLG isn't verified
         bpp = checks.bits_per_pixel(f, v, json.loads(f["audio"] or "[]"))
         if bpp is None or bpp < MIN_BPP.get(codec, 0.06):
             continue
@@ -284,8 +286,8 @@ async def encode(f: dict, job=None) -> str:
     v = json.loads(f["video"] or "{}")
     state = await db.fetchone("SELECT * FROM shrink_state WHERE file_id=?", (f["id"],))
     crf = (state or {}).get("crf")
-    if _hdr_kind(v):
-        raise ValueError("HDR files aren't shrunk yet")
+    if _hdr_kind(v) not in (None, "hdr10"):
+        raise ValueError("Dolby Vision, HDR10+ and HLG files aren't shrunk")
     ok, why = await ready()
     if not ok:
         raise RuntimeError(why)
@@ -510,7 +512,7 @@ async def test_now(job, item_id: int) -> str:
                       "still shared with a torrent" if (f.get("nlink") or 1) > 1 else
                       "not an .mkv" if not (f.get("local_path") or "").lower().endswith(".mkv") else
                       "already AV1" if v.get("codec") in MODERN else
-                      "HDR isn't shrunk yet" if _hdr_kind(v) else None)
+                      "Dolby Vision, HDR10+ or HLG" if _hdr_kind(v) not in (None, "hdr10") else None)
             if reason:
                 out["skipped"] += 1
                 await job.log("curatarr", f"{name}: skipped, {reason}", item_id=f["item_id"])

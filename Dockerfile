@@ -25,11 +25,21 @@ RUN apk add --no-cache curl tar zstd \
     | zstd -dc | tar x \
  && chmod 755 ab-av1 && ./ab-av1 --version
 
+# --- ffmpeg (BtbN/FFmpeg-Builds, GPL, release branch 8.1): with libvmaf, which ab-av1 needs ----------
+# The same source ab-av1's own Dockerfile uses. Static apart from glibc.
+FROM alpine:3.20 AS ffmpeg
+ARG FFMPEG_BRANCH=8.1
+RUN apk add --no-cache curl tar xz \
+ && mkdir /out && cd /tmp \
+ && curl -fsSL "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n${FFMPEG_BRANCH}-latest-linux64-gpl-${FFMPEG_BRANCH}.tar.xz" \
+    | tar xJ \
+ && mv ffmpeg-n${FFMPEG_BRANCH}-latest-linux64-gpl-${FFMPEG_BRANCH}/bin/ffmpeg ffmpeg-n${FFMPEG_BRANCH}-latest-linux64-gpl-${FFMPEG_BRANCH}/bin/ffprobe /out/
+
 # --- app --------------------------------------------------------------------
 FROM python:3.13-slim
 COPY docker/build_dicts.sh /tmp/build_dicts.sh
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg mkvtoolnix tini tzdata \
+ && apt-get install -y --no-install-recommends mkvtoolnix tini tzdata \
  && apt-get install -y --no-install-recommends hunspell-tools hunspell-sv hunspell-en-us hunspell-en-gb \
  && sh /tmp/build_dicts.sh /usr/share/curatarr/dict \
  && apt-get purge -y hunspell-tools hunspell-sv hunspell-en-us hunspell-en-gb && apt-get autoremove -y \
@@ -41,6 +51,12 @@ COPY backend/curatarr ./curatarr
 COPY --from=web /web/dist ./static
 COPY --from=hdrtools /out/dovi_tool /out/hdr10plus_tool /usr/local/bin/
 COPY --from=abav1 /out/ab-av1 /usr/local/bin/
+COPY --from=ffmpeg /out/ffmpeg /out/ffprobe /usr/local/bin/
+# Fail the build rather than ship an ffmpeg without what Curatarr and ab-av1 rely on.
+RUN ffmpeg -hide_banner -filters | grep -q " libvmaf " \
+ && ffmpeg -hide_banner -encoders | grep -q " libsvtav1 " \
+ && ffmpeg -hide_banner -encoders | grep -q " libx265 " \
+ && ffprobe -hide_banner -version | head -1 && ab-av1 --version
 
 ENV CURATARR_CONFIG=/config \
     CURATARR_STATIC=/app/static \
