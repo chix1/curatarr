@@ -146,6 +146,9 @@ async def lock(item_id: int, job_id=None) -> dict:
                      (item_id, _now(), None if was is None else int(was), json.dumps(await _files(item_id)), _now()))
     await events.log("final", f"Locked “{item['title']}” as final – " + "; ".join(notes), level="success", item_id=item_id, job_id=job_id)
     events.item_changed(item_id)
+    from . import inbox
+    await inbox.drop_finding(item_id, "replace:better")        # approved: no upgrade proposals any more
+    await db.execute("UPDATE better_check SET found=NULL WHERE item_id=?", (item_id,))
     return {"locked": True, "notes": notes}
 
 

@@ -197,7 +197,8 @@ async def search(item_id: int, season: int | None = None) -> dict:
             "size_delta": (r["size"] - cur_file["size"]) if r.get("size") and cur_file.get("size") else None,
         }
         releases.append(rel)
-    _cache[item_id] = {"at": time.time(), "conn_id": conn["id"], "releases": {r["guid"]: r for r in releases}}
+    _cache[item_id] = {"at": time.time(), "conn_id": conn["id"], "releases": {r["guid"]: r for r in releases},
+                       "season": season if season is not None else item.get("season")}
     approved = sum(1 for r in releases if r["approved"])
     await events.log(conn["kind"], f"Interactive search found {len(releases)} releases ({approved} accepted by the profile)",
                      item_id=item_id)
@@ -210,6 +211,10 @@ async def grab(item_id: int, guid: str) -> int:
     rel = cached and cached["releases"].get(guid)
     if not rel or time.time() - cached["at"] > 1800:
         raise ValueError("Search again – the results are more than 30 minutes old")
+    from . import locks
+    await locks.guard(item_id, cached.get("season") if rel.get("full_season") else None)
+    if not rel.get("full_season"):
+        await locks.guard(item_id)
     item, show, conn, client = await _context(item_id)
     await client.grab(guid, rel["indexer_id"], item_id=item_id,
                       describe=f"{conn['kind'].capitalize()}: grab “{rel['title']}” (score {rel['score']}, {rel['quality']})")

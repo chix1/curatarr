@@ -865,16 +865,25 @@ async def better_grab(item_id: int):
 
 @router.get("/items/{item_id}/better")
 async def better_get(item_id: int):
-    from . import better, curate
+    from . import better, curate, locks
+    pref = await better.prefs()
+    it = await db.fetchone("SELECT kind FROM item WHERE id=?", (item_id,))
+    seasons = []
+    if it and it["kind"] == "show":
+        for r in await db.fetchall("SELECT season, count(*) AS n, sum(fl.item_id IS NOT NULL) AS locked FROM item e "
+                                   "LEFT JOIN final_lock fl ON fl.item_id=e.id WHERE e.parent_id=? AND e.kind='episode' "
+                                   "GROUP BY season ORDER BY season", (item_id,)):
+            seasons.append({"season": r["season"], "mode": pref.get((item_id, r["season"])), "episodes": r["n"], "locked": r["locked"]})
     row = await db.fetchone("SELECT checked_at, found FROM better_check WHERE item_id=?", (item_id,))
-    return {"mode": (await better.prefs()).get(item_id), "general": bool((await curate.settings()).get("better_search")),
+    return {"mode": pref.get((item_id, -1)), "general": bool((await curate.settings()).get("better_search")),
+            "locked": await locks.is_locked(item_id), "seasons": seasons,
             "checked_at": row and row["checked_at"], "found": bool(row and row["found"])}
 
 
 @router.put("/items/{item_id}/better")
 async def better_put(item_id: int, body: dict = Body()):
     from . import better
-    await better.set_pref(item_id, body.get("mode"))
+    await better.set_pref(item_id, body.get("mode"), body.get("season"))
     return {"ok": True}
 
 

@@ -27,9 +27,16 @@ CREATE TABLE IF NOT EXISTS better_check (
     found       TEXT                 -- the release proposed, as JSON, or NULL
 );
 CREATE TABLE IF NOT EXISTS better_pref (
-    item_id     INTEGER PRIMARY KEY,  -- a movie or a series
-    mode        TEXT NOT NULL         -- 'on': always look, even with the search off; 'off': never
+    item_id     INTEGER PRIMARY KEY,  -- a movie or a series (kept for older versions; see better_pref2)
+    mode        TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS better_pref2 (
+    item_id     INTEGER NOT NULL,     -- a movie or a series
+    season      INTEGER NOT NULL DEFAULT -1,   -- -1: the whole title; else one season of the series
+    mode        TEXT NOT NULL,        -- 'on': always look, even with the search off; 'off': never
+    PRIMARY KEY (item_id, season)
+);
+INSERT OR IGNORE INTO better_pref2 (item_id, season, mode) SELECT item_id, -1, mode FROM better_pref;
 """
 RECHECK_DAYS = 14
 MODERN = re.compile(r"\b(x26[45]|h\.?26[45]|hevc|avc|av1)\b", re.I)
@@ -113,21 +120,30 @@ async def check(item_id: int, reasons: set[str], season: int | None = None, memb
     return found
 
 
-async def prefs() -> dict[int, str]:
-    return {r["item_id"]: r["mode"] for r in await db.fetchall("SELECT item_id, mode FROM better_pref")}
+async def prefs() -> dict[tuple[int, int], str]:
+    return {(r["item_id"], r["season"]): r["mode"] for r in await db.fetchall("SELECT item_id, season, mode FROM better_pref2")}
 
 
-async def set_pref(item_id: int, mode: str | None):
-    """mode 'on' / 'off' for one movie or series, or None to follow the general setting."""
+def mode_for(pref: dict, top_id: int, season: int | None) -> str | None:
+    """A season's own choice wins over the series'; None follows the general setting."""
+    if season is not None and (top_id, season) in pref:
+        return pref[(top_id, season)]
+    return pref.get((top_id, -1))
+
+
+async def set_pref(item_id: int, mode: str | None, season: int | None = None):
+    """mode 'on' / 'off' for a movie, a series or one season of it; None to follow what's above it."""
     from . import inbox
+    s = -1 if season is None else int(season)
     if mode in ("on", "off"):
-        await db.execute("INSERT INTO better_pref (item_id, mode) VALUES (?,?) ON CONFLICT(item_id) DO UPDATE SET mode=excluded.mode",
-                         (item_id, mode))
+        await db.execute("INSERT INTO better_pref2 (item_id, season, mode) VALUES (?,?,?) ON CONFLICT(item_id, season) "
+                         "DO UPDATE SET mode=excluded.mode", (item_id, s, mode))
     else:
-        await db.execute("DELETE FROM better_pref WHERE item_id=?", (item_id,))
+        await db.execute("DELETE FROM better_pref2 WHERE item_id=? AND season=?", (item_id, s))
     if mode == "off":       # its proposals go too, the episodes' included
-        ids = [item_id] + [r["id"] for r in await db.fetchall("SELECT id FROM item WHERE parent_id=?", (item_id,))]
-        for i in ids:
+        rows = await db.fetchall("SELECT id FROM item WHERE parent_id=?" + ("" if season is None else " AND season=?"),
+                                 (item_id,) if season is None else (item_id, s))
+        for i in [item_id] + [r["id"] for r in rows]:
             await inbox.drop_finding(i, "replace:better")
             await db.execute("UPDATE better_check SET found=NULL WHERE item_id=?", (i,))
 
@@ -135,9 +151,11 @@ async def set_pref(item_id: int, mode: str | None):
 async def run(job, limit: int, everywhere: bool = True) -> str | None:
     """Search the flagged titles that are due, up to `limit` searches in twelve hours. With the
     general search off, only titles you switched on are searched; titles you switched off never are."""
+    from . import locks
     pref = await prefs()
     if not everywhere and "on" not in pref.values():
         return None
+    locked = await locks.locked_set()
     since = (_now() - timedelta(hours=12)).isoformat(timespec="seconds")
     used = (await db.fetchone("SELECT count(DISTINCT checked_at) AS n FROM better_check WHERE checked_at>=?", (since,)))["n"]
     room = max(0, limit - used)
@@ -153,12 +171,16 @@ async def run(job, limit: int, everywhere: bool = True) -> str | None:
         it = await db.fetchone("SELECT id, kind, parent_id, season FROM item WHERE id=?", (item_id,))
         if not it:
             continue
-        mode = pref.get(it["parent_id"] if it["kind"] == "episode" else item_id)
+        if item_id in locked:
+            continue                      # approved and locked: never upgraded
+        ep = it["kind"] == "episode"
+        mode = mode_for(pref, it["parent_id"] if ep else item_id, it["season"] if ep else None)
         if mode == "off" or (mode != "on" and not everywhere):
             continue
-        key = ("s", it["parent_id"], it["season"]) if it["kind"] == "episode" else ("m", item_id)
+        pack_ok = ep and not await locks.locked_episodes(it["parent_id"], it["season"])
+        key = ("s", it["parent_id"], it["season"]) if pack_ok else ("m", item_id)
         g = groups.setdefault(key, {"first": item_id, "reasons": set(), "members": [],
-                                    "season": it["season"] if it["kind"] == "episode" else None})
+                                    "season": it["season"] if pack_ok else None})
         g["reasons"] |= reasons
         g["members"].append(item_id)
     found = searched = 0
@@ -182,6 +204,10 @@ async def grab(item_id: int) -> int:
     found = json.loads(row["found"]) if row and row["found"] else None
     if not found:
         raise LookupError("No better release is proposed for this title")
+    from . import locks
+    await locks.guard(item_id, row["season"])
+    if row["season"] is None:
+        await locks.guard(item_id)
     res = await replace.search(item_id, row["season"])
     same = next((r for r in res["releases"] if r["guid"] == found["guid"]), None) \
         or next((r for r in res["releases"] if r["title"] == found["title"] and _usable(r)), None)

@@ -91,7 +91,9 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
   night (adjustable), each at most every two weeks, series per season for season packs. A release that the profile
   accepts, doesn't lower the custom-format score, has seeders, and is a higher quality, a much larger encode, or a
   current codec becomes a proposal under Fixes with a Grab button. Nothing is downloaded on its own. Off by default;
-  each movie or series can be set to "always" or "never" on its Replace tab
+  each movie, series or season can be set to "always" or "never" on its Replace tab. Nothing locked as final is
+  ever upgraded or replaced by Curatarr – no proposal, no grab from Fixes or the Replace tab, no damaged-file
+  replacement, and no season pack for a season with a locked episode – until it's unlocked
 - [x] **Posters through Posterizarr**: a Posters tab shows the poster in Plex next to Posterizarr's poster, background
   and season posters for the title, found in Posterizarr's asset tree (LibraryFolders on: library/folder/file). "Find a
   new …" asks Posterizarr for candidates from TMDB, TVDB and Fanart.tv by the title's ids; the one you pick is handed to

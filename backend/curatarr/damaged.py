@@ -217,7 +217,11 @@ async def _put_back_subs(file_name: str, item_id: int, wait: bool = True) -> str
 
 
 async def replace_one(file_name: str, item_id: int, job=None) -> str:
+    from . import locks
     from .replace import _context
+    if await locks.is_locked(item_id):
+        await _set(file_name, item_id, "failed", None, "Locked as final: unlock it to replace the file")
+        return "failed"
     try:
         item, show, conn, client = await _context(item_id)
         arr = conn["kind"].capitalize()
@@ -231,7 +235,7 @@ async def replace_one(file_name: str, item_id: int, job=None) -> str:
             releases = await client.releases(episode_id=episode_id, item_id=item_id, describe=f"Sonarr: search a replacement for {label}")
         best = pick(releases, old_release)
         pack = False
-        if not best and conn["kind"] == "sonarr":
+        if not best and conn["kind"] == "sonarr" and not await locks.locked_episodes(show["id"], item["season"]):
             # Nothing for the episode alone: a season pack has it too. Sonarr imports the damaged (by
             # then missing) episode from it; the other episodes only if the pack is an upgrade.
             if job:

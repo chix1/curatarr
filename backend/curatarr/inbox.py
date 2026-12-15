@@ -220,7 +220,13 @@ async def collect() -> dict:
                                 "detail": n["note"], "actions": [{"label": "Try again", "post": f"/curate/items/{n['id']}/retry"},
                                                                  {"label": "Open", "to": _item_link(n["id"])}]})
 
-    rows = _fold_episodes(list(out.rows.values()))
+    # Approved and locked: nothing to replace there, so its "worth replacing" findings aren't shown.
+    from . import locks
+    locked = await locks.locked_set()
+    for r in out.rows.values():
+        if r.get("item_id") in locked:
+            r["problems"] = [p for p in r["problems"] if p["group"] != "replace"]
+    rows = _fold_episodes([r for r in out.rows.values() if r["problems"]])
     for r in rows:
         r["problems"].sort(key=lambda p: (SEVERITY.get(p["severity"], 3), p["group"]))
         r["worst"] = min((SEVERITY.get(p["severity"], 3) for p in r["problems"]), default=3)

@@ -58,29 +58,57 @@ export function ScoreBar({ score, cutoff }: { score?: number | null; cutoff?: nu
   )
 }
 
-function BetterToggle({ itemId }: { itemId: number }) {
-  const qc = useQueryClient()
-  const q = useQuery({ queryKey: ['item', itemId, 'better'], queryFn: () => api<{ mode: 'on' | 'off' | null; general: boolean; checked_at?: string | null }>(`/items/${itemId}/better`) })
-  const save = useMutation({ mutationFn: (mode: string | null) => api(`/items/${itemId}/better`, { method: 'PUT', json: { mode } }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['item', itemId, 'better'] }); qc.invalidateQueries({ queryKey: ['inbox'] }) } })
-  if (!q.data) return null
-  const mode = q.data.mode
+type BetterInfo = { mode: 'on' | 'off' | null; general: boolean; locked: boolean; checked_at?: string | null
+  seasons: { season: number; mode: 'on' | 'off' | null; episodes: number; locked: number }[] }
+
+function ModePicker({ mode, inherited, onPick, disabled }: { mode: string | null; inherited: string; onPick: (m: string | null) => void; disabled?: boolean }) {
   const opts: [string | null, string, string][] = [
-    [null, `As set (${q.data.general ? 'on' : 'off'})`, 'Follows “Look for better releases” in Curate’s settings'],
+    [null, `As set (${inherited})`, 'Follows the setting above'],
     ['on', 'Always', 'Looked for at night even with the general search off'],
     ['off', 'Never', 'Never looked for; any proposal is removed'],
   ]
   return (
-    <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400"
-      title="Curate looks for a clearly better release at night for titles with a poor file, and proposes it under Fixes. Nothing is grabbed on its own.">
-      Look for better releases
-      <div className="flex overflow-hidden rounded-lg border border-zinc-700">
-        {opts.map(([m, label, hint]) => (
-          <button key={label} title={hint} onClick={() => save.mutate(m)}
-            className={clsx('px-2.5 py-1', mode === m ? 'bg-amber-500/20 text-amber-300' : 'hover:bg-zinc-800')}>{label}</button>
-        ))}
+    <div className={clsx('flex overflow-hidden rounded-lg border border-zinc-700', disabled && 'opacity-40')}>
+      {opts.map(([m, label, hint]) => (
+        <button key={label} title={hint} disabled={disabled} onClick={() => onPick(m)}
+          className={clsx('px-2.5 py-1', mode === m ? 'bg-amber-500/20 text-amber-300' : 'hover:bg-zinc-800')}>{label}</button>
+      ))}
+    </div>
+  )
+}
+
+function BetterToggle({ itemId }: { itemId: number }) {
+  const qc = useQueryClient()
+  const q = useQuery({ queryKey: ['item', itemId, 'better'], queryFn: () => api<BetterInfo>(`/items/${itemId}/better`) })
+  const save = useMutation({ mutationFn: (v: { mode: string | null; season?: number }) => api(`/items/${itemId}/better`, { method: 'PUT', json: v }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['item', itemId, 'better'] }); qc.invalidateQueries({ queryKey: ['inbox'] }) } })
+  if (!q.data) return null
+  const d = q.data
+  const top = d.mode ?? (d.general ? 'on' : 'off')
+  return (
+    <div className="space-y-2 text-xs text-zinc-400"
+      title="Curate looks for a clearly better release at night for titles with a poor file, and proposes it under Fixes. Nothing is grabbed on its own, and nothing locked as final is ever looked for.">
+      <div className="flex flex-wrap items-center gap-2">
+        Look for better releases
+        {d.locked ? <span className="rounded bg-emerald-500/15 px-2 py-1 text-emerald-300">Locked as final: never upgraded</span>
+          : <ModePicker mode={d.mode} inherited={d.general ? 'on' : 'off'} onPick={(m) => save.mutate({ mode: m })} />}
+        {d.checked_at && <span className="text-zinc-500">last looked {timeAgo(d.checked_at)}</span>}
       </div>
-      {q.data.checked_at && <span className="text-zinc-500">last looked {timeAgo(q.data.checked_at)}</span>}
+      {d.seasons.length > 0 && (
+        <div className="flex flex-wrap gap-x-5 gap-y-2 pl-1">
+          {d.seasons.map((s) => (
+            <div key={s.season} className="flex items-center gap-2">
+              <span className="w-16 text-zinc-500">{s.season === 0 ? 'Specials' : `Season ${s.season}`}</span>
+              {s.locked >= s.episodes ? <span className="text-emerald-300/80">locked as final</span> : (
+                <>
+                  <ModePicker mode={s.mode} inherited={top} onPick={(m) => save.mutate({ mode: m, season: s.season })} />
+                  {s.locked > 0 && <span className="text-emerald-300/80" title="Locked episodes are never upgraded, and no season pack is used for this season">{s.locked} locked</span>}
+                </>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   )
 }
