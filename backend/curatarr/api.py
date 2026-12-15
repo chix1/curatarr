@@ -6,6 +6,7 @@ import json
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 
+from pathlib import Path
 from . import __version__, db, events, jobs, library, scanner
 from .clients import KINDS, ServiceError, client_for
 from .db import CONFIG_DIR
@@ -201,7 +202,9 @@ async def put_settings(body: dict = Body()):
                     raise HTTPException(422, f"{k} must be HH:MM")
         if key == "shrink":
             value = {**(await db.get_setting("shrink") or {}), **value}
-            value["crf"] = max(18, min(45, int(value.get("crf", 30))))
+            value["vmaf"] = max(90.0, min(99.0, float(value.get("vmaf", 95))))
+            value.pop("crf", None)
+            value.pop("ssim", None)
             value["preset"] = max(2, min(12, int(value.get("preset", 6))))
             value["keep_days"] = max(0, min(60, int(value.get("keep_days", 7))))
             value["min_saving_pct"] = max(5, min(80, int(value.get("min_saving_pct", 25))))
@@ -846,10 +849,27 @@ async def shrink_overview():
 @router.post("/shrink/{file_id}/{action}")
 async def shrink_action(file_id: int, action: str):
     from . import shrink
+    if action == "now":
+        f = await db.fetchone("SELECT plex_path, item_id FROM media_file WHERE id=?", (file_id,))
+        if not f:
+            raise HTTPException(404, "No such file")
+        return {"job_id": await jobs.start(f"shrink:{file_id}", f"Shrink “{Path(f['plex_path']).name}”",
+                                           lambda job: shrink.shrink_now(job, file_id), item_id=f["item_id"])}
     fn = {"approve": shrink.approve, "cancel": shrink.cancel, "undo": shrink.undo}.get(action)
     if not fn:
         raise HTTPException(404, "Unknown action")
     return await _guarded(fn(file_id))
+
+
+@router.post("/items/{item_id}/shrink/test")
+async def shrink_test_now(item_id: int):
+    from . import shrink
+    ok, why = await shrink.ready()
+    if not ok:
+        raise HTTPException(409, why)
+    it = await db.fetchone("SELECT title FROM item WHERE id=?", (item_id,))
+    return {"job_id": await jobs.start(f"shrink-test:{item_id}", f"Test shrinking “{(it or {}).get('title')}”",
+                                       lambda job: shrink.test_now(job, item_id), item_id=item_id)}
 
 
 @router.get("/items/{item_id}/shrink")

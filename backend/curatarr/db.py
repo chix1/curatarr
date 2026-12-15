@@ -164,7 +164,7 @@ DEFAULT_SETTINGS = {
     "subtitle_trash_days": 30,
     "log_retention_days": 14,
     "cleanup_favourites": {"stars": 4.0, "tags": ["keep"]},
-    "shrink": {"enabled": False, "auto": False, "crf": 30, "preset": 6, "min_saving_pct": 25, "vmaf": 95.0, "ssim": 0.985,
+    "shrink": {"enabled": False, "auto": False, "preset": 6, "min_saving_pct": 25, "vmaf": 95.0,
                "tests_per_night": 10, "keep_days": 7, "include_locked": False, "smaller_releases": False},   # never queued by any Clean-up rule
     "curate": {"enabled": False, "window_start": "01:00", "window_end": "07:00", "batch": 50,
                "bazarr_search": True, "replace_damaged": False, "better_search": False, "better_per_night": 20},          # Logs page: lines older than this are removed

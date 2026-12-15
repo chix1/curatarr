@@ -114,7 +114,7 @@ function BetterToggle({ itemId }: { itemId: number }) {
 }
 
 type ShrinkInfo = { mode: 'on' | 'off' | null; general: boolean; season_modes: Record<string, 'on' | 'off'>
-  files: { file_id: number; name: string; status: string; note?: string | null; old_size?: number; new_size?: number; quality?: { metric: string; mean: number } | null; can_undo: boolean }[] }
+  files: { file_id: number; name: string; status: string; note?: string | null; old_size?: number; new_size?: number; quality?: { metric: string; mean: number; bar?: number } | null; can_undo: boolean }[] }
 
 function ShrinkToggle({ itemId, seasons }: { itemId: number; seasons: number[] }) {
   const qc = useQueryClient()
@@ -122,6 +122,7 @@ function ShrinkToggle({ itemId, seasons }: { itemId: number; seasons: number[] }
   const done = () => { qc.invalidateQueries({ queryKey: ['item', itemId, 'shrink'] }); qc.invalidateQueries({ queryKey: ['inbox'] }) }
   const save = useMutation({ mutationFn: (v: { mode: string | null; season?: number }) => api(`/items/${itemId}/shrink`, { method: 'PUT', json: v }), onSuccess: done })
   const act = useMutation({ mutationFn: (v: { id: number; action: string }) => api(`/shrink/${v.id}/${v.action}`, { method: 'POST' }), onSuccess: done })
+  const testNow = useMutation({ mutationFn: () => api(`/items/${itemId}/shrink/test`, { method: 'POST' }) })
   if (!q.data) return null
   const d = q.data
   const top = d.mode ?? (d.general ? 'on' : 'off')
@@ -132,6 +133,10 @@ function ShrinkToggle({ itemId, seasons }: { itemId: number; seasons: number[] }
       <div className="flex flex-wrap items-center gap-2">
         Shrink to AV1
         <ModePicker mode={d.mode} inherited={d.general ? 'on' : 'off'} onPick={(m) => save.mutate({ mode: m })} />
+        <button onClick={() => testNow.mutate()} disabled={testNow.isPending || testNow.isSuccess}
+          title="ab-av1 searches the best setting on samples now, outside the night window. Nothing is changed: a proposal shows up here and under Fixes."
+          className="rounded-lg border border-zinc-700 px-2.5 py-1 hover:border-amber-500/60">{testNow.isSuccess ? 'Testing – see Activity' : 'Test now'}</button>
+        {testNow.isError && <span className="text-red-300">{(testNow.error as Error).message}</span>}
       </div>
       {seasons.length > 0 && (
         <div className="flex flex-wrap gap-x-5 gap-y-2 pl-1">
@@ -151,6 +156,8 @@ function ShrinkToggle({ itemId, seasons }: { itemId: number; seasons: number[] }
           {f.quality && <span>{f.quality.metric} {f.quality.mean}</span>}
           {f.note && <span className="text-zinc-500">{f.note}</span>}
           {f.status === 'tested' && <button onClick={() => act.mutate({ id: f.file_id, action: 'approve' })} className="rounded border border-amber-500/40 px-2 py-0.5 text-amber-200">Shrink tonight</button>}
+          {['tested', 'approved', 'failed'].includes(f.status) && <button onClick={() => act.mutate({ id: f.file_id, action: 'now' })}
+            title="Encode it now, outside the night window, at the lowest priority" className="rounded border border-amber-500/40 px-2 py-0.5 text-amber-200">Shrink now</button>}
           {f.status === 'approved' && <button onClick={() => act.mutate({ id: f.file_id, action: 'cancel' })} className="rounded border border-zinc-700 px-2 py-0.5">Cancel</button>}
           {f.can_undo && <button onClick={() => act.mutate({ id: f.file_id, action: 'undo' })} className="rounded border border-zinc-700 px-2 py-0.5 hover:border-red-500/60">Undo (put the original back)</button>}
         </div>

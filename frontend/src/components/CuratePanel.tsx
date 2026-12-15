@@ -103,12 +103,12 @@ export function CuratePanel() {
   )
 }
 
-type ShrinkCfg = { enabled: boolean; auto: boolean; crf: number; preset: number; min_saving_pct: number; keep_days: number
+type ShrinkCfg = { enabled: boolean; auto: boolean; vmaf: number; preset: number; min_saving_pct: number; keep_days: number
   include_locked: boolean; smaller_releases: boolean; tests_per_night: number }
 
 function ShrinkSettings() {
   const qc = useQueryClient()
-  const q = useQuery({ queryKey: ['shrink'], queryFn: () => api<{ settings: ShrinkCfg; vmaf: boolean; saved: number; counts: Record<string, number> }>('/shrink') })
+  const q = useQuery({ queryKey: ['shrink'], queryFn: () => api<{ settings: ShrinkCfg; vmaf: boolean; ready: boolean; why_not?: string | null; saved: number; counts: Record<string, number> }>('/shrink') })
   const save = useMutation({ mutationFn: (v: Partial<ShrinkCfg>) => api('/settings', { method: 'PUT', json: { shrink: v } }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['shrink'] }) })
   if (!q.data) return null
@@ -121,7 +121,7 @@ function ShrinkSettings() {
   return (
     <div className="flex w-full flex-wrap items-center gap-x-6 gap-y-2 border-t border-zinc-800 pt-3">
       <span className="text-zinc-300">Smaller files</span>
-      <label className="flex items-center gap-2" title="At night, files with plenty of bits per pixel get their picture test-encoded to AV1 on three samples, compared frame by frame with the original. What keeps its quality and saves enough is proposed under Fixes.">
+      <label className="flex items-center gap-2" title="At night, ab-av1 searches each candidate for the AV1 setting that keeps VMAF on samples from across the film. What keeps its quality and saves enough is proposed under Fixes.">
         <input type="checkbox" checked={c.enabled} onChange={(e) => save.mutate({ enabled: e.target.checked })} className="accent-amber-500" />Look for files to shrink (AV1)
       </label>
       <label className="flex items-center gap-2" title="Shrink without asking when the samples pass. Off: each one waits for “Shrink tonight” under Fixes.">
@@ -133,12 +133,12 @@ function ShrinkSettings() {
       <label className="flex items-center gap-2" title="Only the picture is re-encoded; audio, subtitles and chapters are copied untouched. Off: titles locked as final are never touched.">
         <input type="checkbox" checked={c.include_locked} onChange={(e) => save.mutate({ include_locked: e.target.checked })} className="accent-amber-500" />Also titles locked as final
       </label>
-      <label className="flex items-center gap-2" title="Lower is better quality and bigger files">Quality (CRF) {num('crf', 18, 45)}</label>
+      <label className="flex items-center gap-2" title="ab-av1 picks the highest CRF whose samples still reach this VMAF (95 is ab-av1's default)">Minimum VMAF {num('vmaf', 90, 99)}</label>
       <label className="flex items-center gap-2">At least {num('min_saving_pct', 5, 80)} % smaller</label>
       <label className="flex items-center gap-2">Test {num('tests_per_night', 0, 200)} a night</label>
       <label className="flex items-center gap-2" title="The original stays beside the new file this long, for Undo">Keep originals {num('keep_days', 0, 60)} days</label>
-      <span className="text-xs text-zinc-500">
-        Checked with {q.data.vmaf ? 'VMAF' : 'SSIM'}{q.data.saved > 0 ? ` · ${(q.data.saved / 1e9).toFixed(1)} GB saved so far` : ''}
+      <span className={q.data.ready ? 'text-xs text-zinc-500' : 'text-xs text-amber-300'}>
+        {q.data.ready ? 'ab-av1 with VMAF' : q.data.why_not}{q.data.saved > 0 ? ` · ${(q.data.saved / 1e9).toFixed(1)} GB saved so far` : ''}
       </span>
     </div>
   )
