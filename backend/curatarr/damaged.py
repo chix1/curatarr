@@ -15,7 +15,10 @@ Replacing, one title at a time:
 If nothing suitable is found, the file is left untouched and stays on the list for you to find a
 copy yourself.
 """
+import asyncio
+import json
 import re
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -31,6 +34,15 @@ CREATE TABLE IF NOT EXISTS damaged_file (
     updated_at  TEXT
 );
 """
+EXTRA_COLUMNS = (("subs", "TEXT"), ("old_path", "TEXT"))   # subtitle files kept aside while replacing
+
+
+async def migrate(conn):
+    async with conn.execute("PRAGMA table_info(damaged_file)") as cur:
+        cols = {r[1] for r in await cur.fetchall()}
+    for col, decl in EXTRA_COLUMNS:
+        if col not in cols:
+            await conn.execute(f"ALTER TABLE damaged_file ADD COLUMN {col} {decl}")
 
 DAMAGED = re.compile(r"looks damaged|could not read part|may be truncated|truncated|shorter than the expected|"
                      r"corrupt|invalid data found|error while decoding|EBML|unexpected end of file", re.I)
@@ -119,6 +131,91 @@ def pick(releases: list[dict], old_release: str | None) -> dict | None:
     return ok[0] if ok else None
 
 
+def _backup_dir(item_id: int):
+    from .subfix import _config
+    return _config() / "backup" / "replaced" / str(item_id)
+
+
+async def _keep_subs(file_name: str, item_id: int) -> int:
+    """Copy the title's subtitle files aside before Radarr/Sonarr delete the video: they delete the
+    subtitle files next to it too. They are put back when the replacement has been imported."""
+    from .scanner import find_sidecars
+    row = await db.fetchone("SELECT local_path FROM media_file WHERE item_id=? AND local_path IS NOT NULL ORDER BY id DESC LIMIT 1", (item_id,))
+    if not row or not Path(row["local_path"]).parent.exists():
+        return 0
+    video = Path(row["local_path"])
+    dest = _backup_dir(item_id)
+    dest.mkdir(parents=True, exist_ok=True)
+    kept = []
+    for sc in find_sidecars(str(video)):
+        src = video.parent / sc["file"]
+        try:
+            shutil.copy2(src, dest / sc["file"])
+            kept.append({"suffix": sc["file"][len(video.stem):], "copy": str(dest / sc["file"])})
+        except OSError:
+            continue
+    st = video.stat() if video.exists() else None
+    old = {"path": str(video), "size": st.st_size if st else None, "mtime": st.st_mtime if st else None}
+    await db.execute("UPDATE damaged_file SET subs=?, old_path=? WHERE file_name=?", (json.dumps(kept), json.dumps(old), file_name))
+    return len(kept)
+
+
+async def _put_back_subs(file_name: str, item_id: int, wait: bool = True) -> str | None:
+    """After the import: copy the kept subtitle files next to the new video, named after it.
+    A subtitle Bazarr already fetched for the new file is kept; the old one stays as a copy."""
+    from . import library
+    st = await db.fetchone("SELECT subs, old_path FROM damaged_file WHERE file_name=?", (file_name,))
+    subs = json.loads((st or {}).get("subs") or "[]")
+    if not subs:
+        return None
+    old = json.loads(st["old_path"]) if (st.get("old_path") or "").startswith("{") else {"path": st.get("old_path")}
+
+    def is_new(p: Path) -> bool:
+        """A different file than the damaged one: another name, or the same name with other contents."""
+        if not old.get("path") or str(p) != old["path"]:
+            return True
+        try:
+            now = p.stat()
+        except OSError:
+            return False
+        return (now.st_size, now.st_mtime) != (old.get("size"), old.get("mtime"))
+    video = None
+    for _ in range(20 if wait else 1):          # up to 10 minutes for Plex and Curatarr to see the new file
+        item = await db.fetchone("SELECT plex_key, parent_id FROM item WHERE id=?", (item_id,))
+        if item and item["plex_key"]:
+            try:
+                await library.refresh_plex_item(item["plex_key"])
+            except Exception:  # noqa: BLE001
+                pass
+        row = await db.fetchone("SELECT local_path FROM media_file WHERE item_id=? AND local_path IS NOT NULL ORDER BY id DESC LIMIT 1", (item_id,))
+        if row and Path(row["local_path"]).exists() and is_new(Path(row["local_path"])):
+            video = Path(row["local_path"])
+            break
+        if wait:
+            await asyncio.sleep(30)
+    if not video:
+        return "the new file isn't in the library yet; the subtitles are kept in /config/backup/replaced"
+    back, skipped = 0, 0
+    for s in subs:
+        target = video.parent / f"{video.stem}{s['suffix']}"
+        if target.exists():
+            skipped += 1
+            continue
+        try:
+            shutil.copy2(s["copy"], target)
+            back += 1
+        except OSError:
+            skipped += 1
+    await db.execute("UPDATE damaged_file SET subs=NULL WHERE file_name=?", (file_name,))
+    from . import jobs as _jobs, subtitles
+    await _jobs.start("subtitles", "Analyse subtitles", lambda job: subtitles.analyse(job, item_id=item_id), item_id=item_id, exclusive=False)
+    msg = (f"put back {back} subtitle file{'s' if back != 1 else ''} next to the new file"
+           + (f" ({skipped} already had a new one from Bazarr; the old ones are in /config/backup/replaced)" if skipped else "")
+           + ". They were timed for the old file, so Clean & sync checks their timing")
+    await events.log("curatarr", f"{video.name}: {msg}", level="success", item_id=item_id)
+    return msg
+
+
 async def replace_one(file_name: str, item_id: int, job=None) -> str:
     from .replace import _context
     try:
@@ -139,6 +236,10 @@ async def replace_one(file_name: str, item_id: int, job=None) -> str:
             await _set(file_name, item_id, "no_release", None, note)
             await events.log(conn["kind"], f"{label}: no replacement found – the damaged file is left as it is", level="warning", item_id=item_id)
             return "no_release"
+        kept = await _keep_subs(file_name, item_id)
+        if kept:
+            await events.log("curatarr", f"{label}: kept {kept} subtitle file{'s' if kept != 1 else ''} aside; "
+                             f"{arr} deletes them with the video, Curatarr puts them back after the import", item_id=item_id)
         if file_id:
             await client.delete_file(file_id, item_id=item_id, describe=f"{arr}: delete the damaged file of “{label}”")
         await client.grab(best["guid"], best["indexerId"], item_id=item_id,
@@ -176,6 +277,26 @@ async def imported(item_ids: list[int]) -> None:
         for r in rows:
             await _set(r["file_name"], i, "replaced", None, "Imported by Radarr/Sonarr")
             await events.log("curatarr", f"Damaged file replaced: {Path(r['file_name']).name}", level="success", item_id=i)
+            asyncio.create_task(_put_back_later(r["file_name"], i))
+
+
+async def _put_back_later(file_name: str, item_id: int):
+    try:
+        res = await _put_back_subs(file_name, item_id)
+        if res:
+            await db.execute("UPDATE damaged_file SET note=? WHERE file_name=?", (f"Imported; {res}", file_name))
+    except Exception as e:  # noqa: BLE001
+        await events.log("curatarr", f"Putting the subtitles back failed: {e}; they are in /config/backup/replaced",
+                         level="warning", item_id=item_id)
+
+
+async def put_back_pending() -> int:
+    """After a restart: replaced files whose subtitles weren't put back yet."""
+    n = 0
+    for r in await db.fetchall("SELECT file_name, item_id FROM damaged_file WHERE status='replaced' AND subs IS NOT NULL"):
+        if await _put_back_subs(r["file_name"], r["item_id"], wait=False):
+            n += 1
+    return n
 
 
 async def check_grabbed() -> int:

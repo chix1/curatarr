@@ -196,6 +196,7 @@ async def connect() -> aiosqlite.Connection:
     await _db.executescript(cleanup.SCHEMA)
     from . import damaged
     await _db.executescript(damaged.SCHEMA)
+    await damaged.migrate(_db)
     # Jobs that were running when the container stopped cannot still be running.
     await _db.execute("UPDATE job SET status='failed', message='Interrupted by restart', "
                       "finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE status IN ('queued','running','paused')")

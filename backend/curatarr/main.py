@@ -43,6 +43,7 @@ async def catch_up():
             await jobs.start("muxarr-pickup", "Catch up on Muxarr after a restart", muxarr.pick_up_processed, exclusive=False)
         await jobs.start("hardlinks", "Check hard links after a restart", scanner.recheck_hardlinks, exclusive=False)
         n = await damaged.check_grabbed()
+        await damaged.put_back_pending()
         if n:
             await events.log("curatarr", f"{n} damaged file{'s were' if n != 1 else ' was'} replaced while Curatarr was down", level="success")
     except Exception as e:  # noqa: BLE001
