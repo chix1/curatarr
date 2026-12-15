@@ -11,6 +11,7 @@ type FileRow = {
   file_id: number; item_id: number; name: string; season: number | null; episode: number | null; episode_title?: string | null
   size: number; duration: number; codec?: string; width?: number; height?: number; bits?: number; hdr?: string | null
   bpp?: number | null; gb_per_hour?: number | null; video_bitrate?: number | null; why_not?: string | null
+  hdr_choice?: string | null; hdr_result?: string | null; dv_profile?: number | null; drop_dynamic?: boolean
   status?: string | null; note?: string | null; crf?: number | null; quality?: { metric: string; mean: number; bar: number; encoder?: string } | null
   estimate?: number | null; predicted_seconds?: number | null; attempts: { crf: number; vmaf: number; percent: number }[]
   test_seconds?: number | null; encode_seconds?: number | null; encoder?: string | null
@@ -19,7 +20,7 @@ type FileRow = {
 type Data = {
   kind: string; title: string; files: FileRow[]; seasons: number[]; general: boolean; mode: 'on' | 'off' | null
   season_modes: Record<string, 'on' | 'off'>; encoders: Record<string, string>
-  settings: { encoder: string; vmaf: number; min_saving_pct: number; preset: number; keep_days: number }
+  settings: { encoder: string; vmaf: number; min_saving_pct: number; preset: number; keep_days: number }; gpu_hdr10?: boolean | null
   totals: { files: number; size: number; eligible: number; tested: number; estimate_saving: number; done: number; saved: number }
 }
 type Gpu = { ok: boolean; message: string; steps?: { label: string; ok: boolean; detail: string }[] }
@@ -36,10 +37,13 @@ const pct = (a?: number | null, b?: number | null) => (a && b ? `${Math.round((1
 const res = (w?: number, h?: number) => (h ? (h >= 2000 ? '2160p' : h >= 1000 ? '1080p' : h >= 700 ? '720p' : `${h}p`) : '?') + (w ? '' : '')
 const label = (f: FileRow) => f.episode != null ? `S${String(f.season ?? 0).padStart(2, '0')}E${String(f.episode).padStart(2, '0')}${f.episode_title ? ` · ${f.episode_title}` : ''}` : f.name
 
-function GpuCard({ encoder }: { encoder: string }) {
+function GpuCard({ encoder, onChange }: { encoder: string; onChange: () => void }) {
   const qc = useQueryClient()
+  const setEnc = useMutation({ mutationFn: (e: string) => api('/settings', { method: 'PUT', json: { shrink: { encoder: e } } }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['shrink'] }); onChange() } })
   const q = useQuery({ queryKey: ['shrink-gpu'], queryFn: () => api<Gpu>('/shrink/gpu'), staleTime: 60_000 })
-  const again = useMutation({ mutationFn: () => api<Gpu>('/shrink/gpu-check', { method: 'POST' }), onSuccess: (d) => qc.setQueryData(['shrink-gpu'], d) })
+  const again = useMutation({ mutationFn: () => api<Gpu>('/shrink/gpu-check', { method: 'POST' }),
+    onSuccess: (d) => { qc.setQueryData(['shrink-gpu'], d); onChange() } })
   const d = again.data ?? q.data
   return (
     <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3 text-sm">
@@ -61,11 +65,17 @@ function GpuCard({ encoder }: { encoder: string }) {
           ))}
         </ul>
       )}
-      <p className="mt-2 text-xs text-zinc-500">
-        Encoding with: <span className={encoder === 'av1_qsv' ? 'text-emerald-300' : 'text-zinc-300'}>{encoder === 'av1_qsv' ? 'the Intel GPU' : 'the CPU (SVT-AV1)'}</span>
-        {encoder !== 'av1_qsv' && d?.ok && ' – switch to the GPU under Fixes → Curate settings → Smaller files'}
-        {encoder === 'av1_qsv' && d && !d.ok && <span className="text-red-300"> – but the GPU isn't usable, so tests and encodes will fail</span>}
-      </p>
+      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+        Encode with
+        <div className="flex overflow-hidden rounded-lg border border-zinc-700">
+          {([['libsvtav1', 'CPU'], ['av1_qsv', 'Intel GPU']] as const).map(([k, l]) => (
+            <button key={k} onClick={() => setEnc.mutate(k)} disabled={setEnc.isPending}
+              className={clsx('px-2.5 py-1', encoder === k ? 'bg-amber-500/20 text-amber-300' : 'text-zinc-300 hover:bg-zinc-800')}>{l}</button>
+          ))}
+        </div>
+        {encoder === 'av1_qsv' && d && !d.ok && <span className="text-red-300">the GPU isn't usable, so tests and encodes will fail</span>}
+        {encoder === 'libsvtav1' && d?.ok && <span>the GPU is much faster; files are usually a little bigger at the same VMAF</span>}
+      </div>
     </div>
   )
 }
@@ -146,7 +156,7 @@ function Stat({ label, value, sub, tone }: { label: string; value: string; sub?:
   )
 }
 
-function Row({ f, running, act, test }: { f: FileRow; running: boolean; act: (id: number, a: string) => void; test: (ids: number[]) => void }) {
+function Row({ f, running, act, test }: { f: FileRow; running: boolean; act: (id: number, a: string) => void; test: (ids: number[], drop?: boolean) => void }) {
   const [open, setOpen] = useState(false)
   const [s, tone] = f.status ? STATUS[f.status] ?? [f.status, 'bg-zinc-800'] : [f.why_not ? 'Not shrunk' : 'Not tested', 'bg-zinc-800 text-zinc-400']
   const saving = f.estimate ? f.size - f.estimate : null
@@ -160,8 +170,10 @@ function Row({ f, running, act, test }: { f: FileRow; running: boolean; act: (id
           {' '}{formatBytes(f.size)} · {f.gb_per_hour ?? '–'} GB/h · {mbit(f.video_bitrate)}
         </span>
         <span className="ml-auto flex flex-wrap gap-1.5 text-xs">
-          {!f.why_not && f.status !== 'done' && <button disabled={running} onClick={() => test([f.file_id])}
-            className="rounded border border-zinc-700 px-2 py-0.5 hover:border-amber-500/60 disabled:opacity-40"><Play size={11} className="mr-1 inline" />Test</button>}
+          {f.status !== 'done' && !(f.hdr_choice && !f.drop_dynamic) && (
+            <button disabled={running || !!f.why_not} onClick={() => test([f.file_id], f.drop_dynamic)}
+              title={f.why_not ? `Can't be shrunk: ${f.why_not}` : running ? 'Another AV1 job is running' : 'Find the smallest setting that keeps the quality. Changes nothing.'}
+              className="rounded border border-zinc-700 px-2 py-0.5 hover:border-amber-500/60 disabled:cursor-not-allowed disabled:opacity-40"><Play size={11} className="mr-1 inline" />Test</button>)}
           {['tested', 'approved', 'failed'].includes(f.status ?? '') && f.crf != null &&
             <button disabled={running} onClick={() => act(f.file_id, 'now')} className="rounded border border-amber-500/50 bg-amber-500/10 px-2 py-0.5 text-amber-200 disabled:opacity-40">Shrink now</button>}
           {f.status === 'tested' && <button onClick={() => act(f.file_id, 'approve')} className="rounded border border-zinc-700 px-2 py-0.5">Shrink tonight</button>}
@@ -170,7 +182,16 @@ function Row({ f, running, act, test }: { f: FileRow; running: boolean; act: (id
           {f.clips.length > 0 && <button onClick={() => setOpen(!open)} className={clsx('rounded border px-2 py-0.5', open ? 'border-amber-500/60 text-amber-300' : 'border-zinc-700')}>Compare</button>}
         </span>
       </div>
-      {f.why_not && !f.status && <p className="mt-1 text-xs text-zinc-500">Not shrunk: {f.why_not}</p>}
+      {f.why_not && <p className="mt-1 text-xs text-zinc-400">Can't be shrunk: {f.why_not}</p>}
+      {f.hdr_choice && !f.drop_dynamic && f.status !== 'done' && (
+        <div className="mt-2 flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs">
+          <span className="text-zinc-300">{f.hdr_choice}</span>
+          <button disabled={running} onClick={() => test([f.file_id], true)}
+            className="ml-auto inline-flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 font-medium text-zinc-950 hover:bg-amber-400 disabled:opacity-50">
+            <Play size={11} />Test as HDR10 ({f.dv_profile != null ? 'without Dolby Vision' : 'without HDR10+'})</button>
+        </div>
+      )}
+      {f.drop_dynamic && f.status !== 'done' && <p className="mt-1 text-xs text-amber-200/80">Will become {f.hdr_result} – chosen for this file.</p>}
       {f.note && <p className={clsx('mt-1 text-xs', f.status === 'failed' ? 'text-red-300' : 'text-zinc-400')}>{f.note}</p>}
 
       {(f.status === 'tested' || f.status === 'approved' || f.status === 'encoding') && f.estimate && (
@@ -216,9 +237,10 @@ export default function ShrinkPage({ itemId }: { itemId: number }) {
   const q = useQuery({ queryKey: ['item', itemId, 'shrink'], queryFn: () => api<Data>(`/items/${itemId}/shrink`) })
   const jobs = useQuery({ queryKey: ['jobs'], queryFn: () => api<Job[]>('/jobs') })
   const [season, setSeason] = useState<number | null>(null)
+  const [dropAll, setDropAll] = useState(false)
   const refresh = () => { qc.invalidateQueries({ queryKey: ['item', itemId, 'shrink'] }); qc.invalidateQueries({ queryKey: ['inbox'] }); qc.invalidateQueries({ queryKey: ['jobs'] }) }
   const act = useMutation({ mutationFn: (v: { id: number; a: string }) => api(`/shrink/${v.id}/${v.a}`, { method: 'POST' }), onSuccess: refresh })
-  const test = useMutation({ mutationFn: (body: { season?: number | null; file_ids?: number[] }) => api(`/items/${itemId}/shrink/test`, { method: 'POST', json: body }), onSuccess: refresh })
+  const test = useMutation({ mutationFn: (body: { season?: number | null; file_ids?: number[]; drop_dynamic?: boolean }) => api(`/items/${itemId}/shrink/test`, { method: 'POST', json: body }), onSuccess: refresh })
   const d = q.data
   const ids = useMemo(() => new Set([itemId, ...(d?.files.map((f) => f.item_id) ?? [])]), [d, itemId])
   const mine = (jobs.data ?? []).filter((j) => (j.status === 'running' || j.status === 'paused') && j.kind.startsWith('shrink') && j.item_id != null && ids.has(j.item_id))
@@ -235,7 +257,8 @@ export default function ShrinkPage({ itemId }: { itemId: number }) {
   const files = d!.files.filter((f) => season == null || f.season === season)
   const t = d!.totals
   const running = mine.length > 0
-  const sel = files.filter((f) => !f.why_not && f.status !== 'done')
+  const needsChoice = files.some((f) => f.hdr_choice && !f.drop_dynamic && f.status !== 'done')
+  const sel = files.filter((f) => !f.why_not && f.status !== 'done' && (!f.hdr_choice || f.drop_dynamic || dropAll))
 
   return (
     <div className="space-y-5">
@@ -250,7 +273,7 @@ export default function ShrinkPage({ itemId }: { itemId: number }) {
           {test.error && <p className="text-sm text-red-300">{(test.error as Error).message}</p>}
           {act.error && <p className="text-sm text-red-300">{(act.error as Error).message}</p>}
         </div>
-        <GpuCard encoder={d!.settings.encoder} />
+        <GpuCard encoder={d!.settings.encoder} onChange={refresh} />
       </div>
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
@@ -283,16 +306,21 @@ export default function ShrinkPage({ itemId }: { itemId: number }) {
             ))}
           </>
         )}
-        {sel.length > 0 && (
-          <button disabled={running || test.isPending} onClick={() => test.mutate(season == null ? {} : { season })}
-            className="ml-auto inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-sm font-medium text-zinc-950 hover:bg-amber-400 disabled:opacity-50">
-            <Play size={14} />{d!.kind === 'show' ? (season == null ? `Test all ${sel.length} episodes` : `Test season ${season} (${sel.length})`) : 'Test'}
+        {needsChoice && d!.files.length > 1 && (
+          <label className="ml-auto flex items-center gap-2 text-xs text-zinc-300" title="Dolby Vision 7/8.1 and HDR10+ files become HDR10: the dynamic metadata can't come along to AV1">
+            <input type="checkbox" checked={dropAll} onChange={(e) => setDropAll(e.target.checked)} className="accent-amber-500" />
+            Include Dolby Vision / HDR10+ files as HDR10</label>
+        )}
+        {sel.length > 0 && d!.files.length > 1 && (
+          <button disabled={running || test.isPending} onClick={() => test.mutate({ ...(season == null ? {} : { season }), drop_dynamic: dropAll })}
+            className={clsx(!needsChoice && 'ml-auto', 'inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-sm font-medium text-zinc-950 hover:bg-amber-400 disabled:opacity-50')}>
+            <Play size={14} />{d!.kind === 'show' ? (season == null ? `Test all ${sel.length} episodes` : `Test season ${season} (${sel.length})`) : `Test all ${sel.length}`}
           </button>
         )}
       </div>
 
       <div className="divide-y divide-zinc-800/70">
-        {files.map((f) => <Row key={f.file_id} f={f} running={running} act={(id, a) => act.mutate({ id, a })} test={(file_ids) => test.mutate({ file_ids })} />)}
+        {files.map((f) => <Row key={f.file_id} f={f} running={running} act={(id, a) => act.mutate({ id, a })} test={(file_ids, drop) => test.mutate({ file_ids, drop_dynamic: drop })} />)}
       </div>
     </div>
   )

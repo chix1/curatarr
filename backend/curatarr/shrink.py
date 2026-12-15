@@ -62,7 +62,7 @@ MIN_BPP = {"h264": 0.06, "hevc": 0.045, "mpeg2video": 0.0, "vc1": 0.0, "mpeg4": 
 SAMPLE_S = 20
 
 
-STAT_COLS = {"encoder": "TEXT", "attempts": "TEXT", "test_seconds": "REAL", "encode_seconds": "REAL",
+STAT_COLS = {"drop_dynamic": "INTEGER", "encoder": "TEXT", "attempts": "TEXT", "test_seconds": "REAL", "encode_seconds": "REAL",
              "started_at": "TEXT", "done_at": "TEXT", "before": "TEXT", "after": "TEXT"}
 
 
@@ -260,10 +260,52 @@ def _enc_args(cfg: dict) -> list[str]:
     return ["--preset", str(int(cfg["preset"])), "--pix-format", "yuv420p10le"]
 
 
-def _hdr_ok(v: dict, cfg: dict) -> bool:
-    """SDR always; HDR10 only with SVT-AV1, where keeping its metadata is verified."""
+def hdr_plan(v: dict, cfg: dict, drop_dynamic: bool = False) -> dict:
+    """What shrinking does to the picture's HDR, and whether it may.
+    {"ok": may shrink, "why": why not, "choice": a choice you must make first (dropping Dolby Vision /
+    HDR10+), "result": what the AV1 file will be ("SDR", "HDR10")}.
+
+    - SDR: fine.
+    - HDR10: kept (signalling, mastering display, light levels). Verified with SVT-AV1 (CPU); on the GPU
+      only after "Check GPU" has verified it on your GPU.
+    - Dolby Vision 7 / 8.1 and HDR10+: their dynamic metadata can't be carried into AV1 with these tools,
+      but underneath is a full HDR10 picture. Shrinking keeps that and drops Dolby Vision / HDR10+ – only
+      when you choose so for the title.
+    - Dolby Vision 5 (no HDR10 underneath), 8.4 and HLG: never.
+    """
     kind = _hdr_kind(v)
-    return kind is None or (kind == "hdr10" and cfg.get("encoder", "libsvtav1") == "libsvtav1")
+    gpu = cfg.get("encoder") == "av1_qsv"
+    hdr10_ok = not gpu or bool(_gpu_cache.get("hdr10"))
+    hdr10_why = None if hdr10_ok else "HDR10 on the GPU isn't verified yet – press “Check again” in the GPU box, or use the CPU"
+    if kind is None:
+        return {"ok": True, "why": None, "choice": None, "result": "SDR"}
+    if kind == "hdr10":
+        return {"ok": hdr10_ok, "why": hdr10_why, "choice": None, "result": "HDR10"}
+    if kind == "hlg":
+        return {"ok": False, "why": "HLG isn't verified with ab-av1, so it isn't shrunk", "choice": None, "result": None}
+    if kind == "dv":
+        p, compat = v.get("dv_profile"), v.get("dv_compat")
+        if p == 5 or compat == 0 or (p == 8 and compat == 4):
+            return {"ok": False, "why": f"Dolby Vision profile {p}{'.' + str(compat) if compat is not None else ''} has no HDR10 picture "
+                    "underneath; never shrunk", "choice": None, "result": None}
+        label = f"Dolby Vision {p}{'.' + str(compat) if compat is not None else ''}"
+        if not drop_dynamic:
+            return {"ok": False, "why": None, "result": "HDR10",
+                    "choice": f"{label}: Dolby Vision can't come along to AV1. The HDR10 picture underneath stays – "
+                              "the film plays as HDR10 instead of Dolby Vision."}
+        return {"ok": hdr10_ok, "why": hdr10_why, "choice": None, "result": "HDR10 (Dolby Vision dropped)"}
+    if kind == "hdr10plus":
+        if not drop_dynamic:
+            return {"ok": False, "why": None, "result": "HDR10",
+                    "choice": "HDR10+: its scene-by-scene metadata can't come along to AV1. The HDR10 picture and its "
+                              "static metadata stay – the film plays as HDR10."}
+        return {"ok": hdr10_ok, "why": hdr10_why, "choice": None, "result": "HDR10 (HDR10+ dropped)"}
+    return {"ok": False, "why": "unknown HDR", "choice": None, "result": None}
+
+
+def _hdr_ok(v: dict, cfg: dict, drop_dynamic: bool = False) -> bool:
+    return hdr_plan(v, cfg, drop_dynamic)["ok"]
+
 
 
 CLIP_S = 20
@@ -333,7 +375,41 @@ async def gpu_check() -> dict:
     if not step("AV1 encoding on the GPU", code == 0, f"5 s of 1080p in {secs:.1f} s ({120 / max(secs, 0.01):.0f} fps)" if code == 0
                 else out.strip()[-300:]):
         return {"ok": False, "steps": steps, "message": "The GPU didn't encode AV1: " + steps[-1]["detail"]}
-    return {"ok": True, "steps": steps, "message": f"Intel GPU encodes AV1 – {steps[-1]['detail']}"}
+    av1_detail = steps[-1]["detail"]
+    hdr10 = await _gpu_hdr10_check(step)
+    return {"ok": True, "hdr10": hdr10, "steps": steps,
+            "message": f"Intel GPU encodes AV1 – {av1_detail}" + ("; HDR10 too" if hdr10 else "; HDR10 only on the CPU")}
+
+
+async def _gpu_hdr10_check(step) -> bool:
+    """HDR10 through the GPU: encode a short HDR10 test picture (PQ, BT.2020, mastering display, light
+    levels) with av1_qsv and read back what the AV1 file says. PQ must survive; mastering values missing
+    from the stream are fine, Curatarr writes them into the MKV header after each encode."""
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="curatarr-gpu-") as td:
+        src, out = Path(td) / "hdr10.mkv", Path(td) / "av1.mkv"
+        code, err = await _run(["ffmpeg", "-hide_banner", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24", "-t", "2",
+                                "-pix_fmt", "yuv420p10le", "-c:v", "libx265", "-preset", "ultrafast", "-x265-params",
+                                "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:hdr10=1:max-cll=1000,400:log-level=error:"
+                                "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)",
+                                "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc", str(src)], 120)
+        if code != 0:
+            step("HDR10 on the GPU", False, "couldn't make the HDR10 test picture: " + err.strip()[-200:])
+            return False
+        code, err = await _run(["ffmpeg", "-hide_banner", "-v", "error", "-i", str(src), "-pix_fmt", "p010le", "-c:v", "av1_qsv", str(out)], 120)
+        if code != 0:
+            step("HDR10 on the GPU", False, "the GPU didn't encode the HDR10 test picture: " + err.strip()[-200:])
+            return False
+        from . import scanner
+        probe = await scanner.ffprobe(str(out))
+        vs = next((x for x in probe.get("streams", []) if x.get("codec_type") == "video"), {}) or {}
+        have = {sd.get("side_data_type") for sd in vs.get("side_data_list", []) or []}
+        pq = vs.get("color_transfer") == "smpte2084" and vs.get("color_primaries") == "bt2020"
+        meta = {"Mastering display metadata", "Content light level metadata"} <= have
+        step("HDR10 on the GPU", pq, ("PQ/BT.2020 kept" + (", mastering display and light levels kept" if meta else
+                                      "; mastering values aren't in the GPU's stream, Curatarr adds them to the MKV header"))
+             if pq else f"the AV1 file isn't HDR10 (transfer {vs.get('color_transfer') or 'missing'}): HDR10 stays on the CPU")
+        return pq
 
 
 async def ready() -> tuple[bool, str]:
@@ -448,6 +524,21 @@ def _window_left(cfg_curate: dict) -> float:
     return (end - now).total_seconds()
 
 
+async def _keep_hdr10(tmp: Path, v: dict, probe: dict, prog=None):
+    """An HDR source must come out HDR10: PQ in the AV1 stream, else the file is thrown away. Mastering
+    display and light levels missing from the stream go into the MKV header (mkvpropedit), from the source."""
+    from . import fixes
+    vs = next((x for x in probe.get("streams", []) if x.get("codec_type") == "video"), {}) or {}
+    if vs.get("color_transfer") != "smpte2084":
+        raise RuntimeError(f"the new file isn't HDR10 (colour transfer {vs.get('color_transfer') or 'missing'}); the original stays")
+    have = {sd.get("side_data_type") for sd in vs.get("side_data_list", []) or []}
+    deep = v.get("deep") or {}
+    if (deep.get("mastering") or deep.get("light")) and not ({"Mastering display metadata", "Content light level metadata"} <= have):
+        if prog:
+            await prog(0.955, "writing the HDR10 mastering values into the MKV header", step=True)
+        await fixes._mkvpropedit(str(tmp), {**fixes.HDR10, "mastering": deep.get("mastering"), "light": deep.get("light")})
+
+
 def _snapshot(size: int, probe: dict) -> dict:
     """Size, picture and bitrate of a file, for the before/after figures."""
     v = next((x for x in probe.get("streams", []) if x.get("codec_type") == "video"), {}) or {}
@@ -475,8 +566,11 @@ async def encode(f: dict, job=None, prog=None) -> str:
     v = json.loads(f["video"] or "{}")
     state = await db.fetchone("SELECT * FROM shrink_state WHERE file_id=?", (f["id"],))
     crf = (state or {}).get("crf")
-    if not _hdr_ok(v, cfg):
-        raise ValueError("Dolby Vision, HDR10+, HLG (and HDR10 on the GPU) aren't shrunk")
+    if cfg.get("encoder") == "av1_qsv":
+        await gpu_status()
+    plan = hdr_plan(v, cfg, bool((state or {}).get("drop_dynamic")))
+    if not plan["ok"]:
+        raise ValueError(plan["why"] or "Dolby Vision / HDR10+: test it with “without Dolby Vision / HDR10+” first")
     ok, why = await ready()
     if not ok:
         raise RuntimeError(why)
@@ -513,6 +607,9 @@ async def encode(f: dict, job=None, prog=None) -> str:
             raise RuntimeError(f"length differs ({da:.1f} s vs {db_:.1f} s)")
         if len(a.get("streams", [])) != len(b.get("streams", [])):
             raise RuntimeError("the stream count differs")
+        if _hdr_kind(v):
+            await _keep_hdr10(tmp, v, b, prog)
+            b = await scanner.ffprobe(str(tmp))
         new = tmp.stat().st_size
         if new > st.st_size * (1 - cfg["min_saving_pct"] / 200):
             raise RuntimeError(f"hardly smaller ({new / 1e9:.1f} GB of {st.st_size / 1e9:.1f} GB)")
@@ -734,10 +831,11 @@ async def for_item(item_id: int) -> dict:
                "locked as final" if f["iid"] in locked and not cfg["include_locked"] else
                "still shared with a torrent" if (f.get("nlink") or 1) > 1 else
                "not an .mkv" if not (f.get("local_path") or "").lower().endswith(".mkv") else
-               "already AV1" if v.get("codec") in MODERN else
-               "Dolby Vision, HDR10+, HLG – or HDR10 on the GPU" if not _hdr_ok(v, cfg) else
-               "switched off for this title" if mode == "off" else None)
+               "already AV1" if v.get("codec") in MODERN else None)          # "Never" at night doesn't stop a manual test
         st = states.get(f["id"]) or {}
+        plan = hdr_plan(v, cfg, bool(st.get("drop_dynamic"))) if v else {"ok": False, "why": None, "choice": None, "result": None}
+        if not why and not plan["ok"] and plan["why"]:
+            why = plan["why"]
         stale = bool(st) and st.get("status") not in ("done", "undone") and st.get("version") != _version(f)
         entry = {
             "file_id": f["id"], "item_id": f["iid"], "name": Path(f["plex_path"]).name, "season": f["season"], "episode": f["episode"],
@@ -746,7 +844,9 @@ async def for_item(item_id: int) -> dict:
             "bits": v.get("bits"), "hdr": _hdr_kind(v), "bpp": round(bpp, 3) if bpp else None,
             "gb_per_hour": round((f["size"] or 0) / 1e9 / (dur / 3600), 2) if dur else None,
             "video_bitrate": int(bpp * (v.get("width") or 0) * (v.get("height") or 0) * _fps(v)) if bpp else None,
-            "why_not": why, "status": None if stale else st.get("status"), "note": st.get("note"),
+            "why_not": why, "hdr_choice": None if why else plan["choice"], "hdr_result": plan["result"],
+            "dv_profile": v.get("dv_profile"), "drop_dynamic": bool(st.get("drop_dynamic")),
+            "status": None if stale else st.get("status"), "note": st.get("note"),
             "crf": st.get("crf"), "quality": json.loads(st.get("quality") or "null"), "estimate": st.get("new_size"),
             "predicted_seconds": st.get("fps"), "attempts": json.loads(st.get("attempts") or "[]"),
             "test_seconds": st.get("test_seconds"), "encode_seconds": st.get("encode_seconds"), "encoder": st.get("encoder"),
@@ -757,7 +857,7 @@ async def for_item(item_id: int) -> dict:
         files.append(entry)
         totals["files"] += 1
         totals["size"] += f["size"] or 0
-        totals["eligible"] += 0 if why else 1
+        totals["eligible"] += 0 if (why or (entry["hdr_choice"] and not entry["drop_dynamic"])) else 1
         if entry["status"] in ("tested", "approved") and entry["estimate"]:
             totals["tested"] += 1
             totals["estimate_saving"] += (f["size"] or 0) - entry["estimate"]
@@ -768,6 +868,7 @@ async def for_item(item_id: int) -> dict:
     return {"kind": it["kind"], "title": it["title"], "files": files, "totals": totals, "seasons": seasons,
             "mode": pref.get((item_id, -1)), "season_modes": {s: m for (i, s), m in pref.items() if i == item_id and s >= 0},
             "general": cfg["enabled"], "settings": {k: cfg[k] for k in ("encoder", "vmaf", "min_saving_pct", "preset", "keep_days")},
+            "gpu_hdr10": _gpu_cache.get("hdr10"),
             "encoders": ENCODERS}
 
 
@@ -784,11 +885,13 @@ async def _turn(job):
 async def gpu_status(fresh: bool = False) -> dict:
     """The GPU check, remembered for ten minutes."""
     if fresh or not _gpu_cache or time.monotonic() - _gpu_cache.get("at", 0) > 600:
+        _gpu_cache.clear()
         _gpu_cache.update(await gpu_check(), at=time.monotonic())
     return {k: v for k, v in _gpu_cache.items() if k != "at"}
 
 
-async def test_now(job, item_id: int, season: int | None = None, file_ids: list[int] | None = None) -> str:
+async def test_now(job, item_id: int, season: int | None = None, file_ids: list[int] | None = None,
+                   drop_dynamic: bool = False) -> str:
     """"Test": ab-av1 crf-search on the title's files (a series' episodes, or one season's), outside the
     night window, plus comparison clips. Nothing in the library is changed."""
     import tempfile
@@ -798,15 +901,17 @@ async def test_now(job, item_id: int, season: int | None = None, file_ids: list[
         raise RuntimeError(why)
     await _turn(job)
     try:
-        return await _test_now(job, item_id, season, file_ids)
+        return await _test_now(job, item_id, season, file_ids, drop_dynamic)
     finally:
         _busy.release()
 
 
-async def _test_now(job, item_id: int, season, file_ids) -> str:
+async def _test_now(job, item_id: int, season, file_ids, drop_dynamic: bool = False) -> str:
     import tempfile
     from . import locks
     cfg = await settings()
+    if cfg.get("encoder") == "av1_qsv":
+        await gpu_status()
     rows = await db.fetchall("SELECT mf.* FROM media_file mf JOIN item i ON i.id=mf.item_id WHERE (i.id=? OR i.parent_id=?) "
                              "AND mf.probe_status='ok'" + (" AND i.season=?" if season is not None else "") + " ORDER BY i.season, i.episode",
                              (item_id, item_id, season) if season is not None else (item_id, item_id))
@@ -823,8 +928,10 @@ async def _test_now(job, item_id: int, season, file_ids) -> str:
             reason = ("locked as final" if await locks.is_locked(f["item_id"]) and not cfg["include_locked"] else
                       "still shared with a torrent" if (f.get("nlink") or 1) > 1 else
                       "not an .mkv" if not (f.get("local_path") or "").lower().endswith(".mkv") else
-                      "already AV1" if v.get("codec") in MODERN else
-                      "Dolby Vision, HDR10+, HLG, or HDR10 on the GPU" if not _hdr_ok(v, cfg) else None)
+                      "already AV1" if v.get("codec") in MODERN else None)
+            plan = hdr_plan(v, cfg, drop_dynamic)
+            if not reason and not plan["ok"]:
+                reason = plan["why"] or "Dolby Vision / HDR10+ – choose “Test without Dolby Vision / HDR10+” to keep HDR10 and drop it"
             if reason:
                 out["skipped"] += 1
                 await _save(f, "skipped", note=reason)
@@ -835,7 +942,7 @@ async def _test_now(job, item_id: int, season, file_ids) -> str:
             sub_test = lambda fr, text, step=False: sub(fr * 0.8, text, step)   # the search: 80 % of this file's bar
             res = await test(f, cfg, Path(td), job, sub_test)
             common = {"attempts": json.dumps(res.get("attempts") or []), "test_seconds": res.get("test_seconds"),
-                      "encoder": cfg.get("encoder")}
+                      "encoder": cfg.get("encoder"), "drop_dynamic": int(bool(drop_dynamic and _hdr_kind(v) in ("dv", "hdr10plus")))}
             if res["ok"] and (f["size"] or 1) - res["new_size"] >= (f["size"] or 0) * cfg["min_saving_pct"] / 100:
                 await make_clip(f, res["crf"], cfg, lambda fr, text, step=False: sub(0.8 + fr * 0.2, text, step))
                 await _save(f, "tested", crf=res["crf"], quality=json.dumps(res["quality"]), old_size=f["size"],

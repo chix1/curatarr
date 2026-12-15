@@ -110,7 +110,12 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
   checks and the swap), figures before / predicted / after (size, saving, codec, bitrate, GB per hour, VMAF, CRF,
   encode time), how ab-av1 searched, and three 20-second clips from the film to compare frame by frame with the
   original. AV1 jobs run one at a time. With an Intel GPU (Arc and newer) passed to the container (`--device=/dev/dri`)
-  encoding can use Quick Sync (`av1_qsv`, ab-av1's own support); the image carries Intel's media driver and VPL runtime
+  encoding can use Quick Sync (`av1_qsv`, ab-av1's own support); the image carries Intel's media driver and VPL runtime.
+  Buttons always show; when a file can't be shrunk the reason is beside them. Dolby Vision 7 / 8.1 and HDR10+ keep
+  their HDR10 picture and lose the dynamic metadata – only when you choose "Test as HDR10" for the file (never at
+  night); Dolby Vision 5 and 8.4 and HLG are never shrunk. Every HDR encode is checked to still be HDR10 (PQ), or it's
+  thrown away; mastering values missing from the stream are written into the MKV header. HDR10 on the GPU is allowed
+  once the GPU check has encoded an HDR10 test picture on your GPU and found PQ kept
 - [x] **Metadata gaps** (Curate, Identify): fields Plex has left empty – summary, year, release date, genres,
   studio, content rating – are filled from Radarr/Sonarr and locked; nothing with a value or a lock is changed.
   A title without a poster is listed under Fixes

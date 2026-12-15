@@ -893,12 +893,13 @@ async def shrink_test_now(item_id: int, body: dict | None = Body(None)):
     from . import shrink
     season = (body or {}).get("season")
     file_ids = (body or {}).get("file_ids")
+    drop = bool((body or {}).get("drop_dynamic"))
     ok, why = await shrink.ready()
     if not ok:
         raise HTTPException(409, why)
     it = await db.fetchone("SELECT title FROM item WHERE id=?", (item_id,))
-    return {"job_id": await jobs.start(f"shrink-test:{item_id}:{season}:{file_ids}", f"Test shrinking “{(it or {}).get('title')}”",
-                                       lambda job: shrink.test_now(job, item_id, season, file_ids), item_id=item_id)}
+    return {"job_id": await jobs.start(f"shrink-test:{item_id}:{season}:{file_ids}:{drop}", f"Test shrinking “{(it or {}).get('title')}”",
+                                       lambda job: shrink.test_now(job, item_id, season, file_ids, drop), item_id=item_id)}
 
 
 @router.get("/items/{item_id}/shrink")
