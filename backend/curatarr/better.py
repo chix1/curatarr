@@ -26,6 +26,10 @@ CREATE TABLE IF NOT EXISTS better_check (
     season      INTEGER,
     found       TEXT                 -- the release proposed, as JSON, or NULL
 );
+CREATE TABLE IF NOT EXISTS better_pref (
+    item_id     INTEGER PRIMARY KEY,  -- a movie or a series
+    mode        TEXT NOT NULL         -- 'on': always look, even with the search off; 'off': never
+);
 """
 RECHECK_DAYS = 14
 MODERN = re.compile(r"\b(x26[45]|h\.?26[45]|hevc|avc|av1)\b", re.I)
@@ -109,8 +113,31 @@ async def check(item_id: int, reasons: set[str], season: int | None = None, memb
     return found
 
 
-async def run(job, limit: int) -> str:
-    """Search the flagged titles that are due, up to `limit` searches in twelve hours."""
+async def prefs() -> dict[int, str]:
+    return {r["item_id"]: r["mode"] for r in await db.fetchall("SELECT item_id, mode FROM better_pref")}
+
+
+async def set_pref(item_id: int, mode: str | None):
+    """mode 'on' / 'off' for one movie or series, or None to follow the general setting."""
+    from . import inbox
+    if mode in ("on", "off"):
+        await db.execute("INSERT INTO better_pref (item_id, mode) VALUES (?,?) ON CONFLICT(item_id) DO UPDATE SET mode=excluded.mode",
+                         (item_id, mode))
+    else:
+        await db.execute("DELETE FROM better_pref WHERE item_id=?", (item_id,))
+    if mode == "off":       # its proposals go too, the episodes' included
+        ids = [item_id] + [r["id"] for r in await db.fetchall("SELECT id FROM item WHERE parent_id=?", (item_id,))]
+        for i in ids:
+            await inbox.drop_finding(i, "replace:better")
+            await db.execute("UPDATE better_check SET found=NULL WHERE item_id=?", (i,))
+
+
+async def run(job, limit: int, everywhere: bool = True) -> str | None:
+    """Search the flagged titles that are due, up to `limit` searches in twelve hours. With the
+    general search off, only titles you switched on are searched; titles you switched off never are."""
+    pref = await prefs()
+    if not everywhere and "on" not in pref.values():
+        return None
     since = (_now() - timedelta(hours=12)).isoformat(timespec="seconds")
     used = (await db.fetchone("SELECT count(DISTINCT checked_at) AS n FROM better_check WHERE checked_at>=?", (since,)))["n"]
     room = max(0, limit - used)
@@ -125,6 +152,9 @@ async def run(job, limit: int) -> str:
             continue
         it = await db.fetchone("SELECT id, kind, parent_id, season FROM item WHERE id=?", (item_id,))
         if not it:
+            continue
+        mode = pref.get(it["parent_id"] if it["kind"] == "episode" else item_id)
+        if mode == "off" or (mode != "on" and not everywhere):
             continue
         key = ("s", it["parent_id"], it["season"]) if it["kind"] == "episode" else ("m", item_id)
         g = groups.setdefault(key, {"first": item_id, "reasons": set(), "members": [],

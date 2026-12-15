@@ -165,7 +165,7 @@ DEFAULT_SETTINGS = {
     "log_retention_days": 14,
     "cleanup_favourites": {"stars": 4.0, "tags": ["keep"]},   # never queued by any Clean-up rule
     "curate": {"enabled": False, "window_start": "01:00", "window_end": "07:00", "batch": 50,
-               "bazarr_search": True, "replace_damaged": False, "better_search": True, "better_per_night": 20},          # Logs page: lines older than this are removed
+               "bazarr_search": True, "replace_damaged": False, "better_search": False, "better_per_night": 20},          # Logs page: lines older than this are removed
     "subtitle_autofix": {"max_offset_s": 120.0, "max_ads": 10, "min_kept_pct": 60, "max_other_pct": 2, "use_audio": True, "batch": 200},         # removed subtitle files are kept in /config/trash this long
 }
 

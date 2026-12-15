@@ -45,7 +45,7 @@ STAGES = ["identify", "inspect", "subtitles", "tracks", "picture", "verify"]
 LABELS = {"identify": "Identify", "inspect": "Inspect", "subtitles": "Subtitles", "tracks": "Tracks",
           "picture": "Picture", "verify": "Verify"}
 DEFAULTS = {"enabled": False, "window_start": "01:00", "window_end": "07:00", "batch": 50,
-            "bazarr_search": True, "replace_damaged": False, "better_search": True, "better_per_night": 20}
+            "bazarr_search": True, "replace_damaged": False, "better_search": False, "better_per_night": 20}
 
 
 def _now() -> str:
@@ -391,9 +391,11 @@ async def run(job: jobs.Job, only: list[int] | None = None) -> str:
             await job.log("curate", f"{it['name']}: {LABELS[stage]} – {note}", level="warning", item_id=it["id"])
         await job.advance(message=it["name"])
     parts = [f"{n} {k.replace('_', ' ')}" for k, n in sorted(tally.items(), key=lambda x: -x[1])]
-    if window and cfg.get("better_search", True) and not only:
+    if window and not only:
         from . import better
-        parts.append(await better.run(job, int(cfg.get("better_per_night", 20))))
+        msg = await better.run(job, int(cfg.get("better_per_night", 20)), bool(cfg.get("better_search")))
+        if msg:
+            parts.append(msg)
     return (f"Curate ({'night window' if window else 'outside the night window: light stages only'}): "
             + (", ".join(parts) if parts else "nothing to do"))
 

@@ -90,7 +90,14 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
 - [x] **Better releases** (Curate, night window): titles with a poor file are searched in Radarr/Sonarr – at most 20 a
   night (adjustable), each at most every two weeks, series per season for season packs. A release that the profile
   accepts, doesn't lower the custom-format score, has seeders, and is a higher quality, a much larger encode, or a
-  current codec becomes a proposal under Fixes with a Grab button. Nothing is downloaded on its own
+  current codec becomes a proposal under Fixes with a Grab button. Nothing is downloaded on its own. Off by default;
+  each movie or series can be set to "always" or "never" on its Replace tab
+- [x] **Posters through Posterizarr**: a Posters tab shows the poster in Plex next to Posterizarr's poster, background
+  and season posters for the title, found in Posterizarr's asset tree (LibraryFolders on: library/folder/file). "Find a
+  new …" asks Posterizarr for candidates from TMDB, TVDB and Fanart.tv by the title's ids; the one you pick is handed to
+  Posterizarr's Asset Replacer, which (in "Posterizarr style") runs Manual Mode with its text and overlays and uploads
+  it to Plex. While a Posterizarr run is going, it's queued until Posterizarr is idle. Everything goes through
+  Posterizarr's API with an API key made in Posterizarr; nothing needs to be mounted
 - [x] **Logs**: what Curatarr does, which program it asks (Plex, Radarr, Sonarr, Bazarr, Muxarr, ffmpeg, ffprobe,
   ffsubsync, mkvpropedit, subcleaner…), in which job and how long each step, tool run and request takes; Python's own
   warnings and errors with stack traces. Filters for warnings, errors, debug, program and job, a per-job "where the

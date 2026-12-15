@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowDown, ArrowUp, Check, Clock, Download, ExternalLink, Search, X } from 'lucide-react'
 import clsx from 'clsx'
 import { api, formatBytes, timeAgo } from '../lib/api'
@@ -58,6 +58,33 @@ export function ScoreBar({ score, cutoff }: { score?: number | null; cutoff?: nu
   )
 }
 
+function BetterToggle({ itemId }: { itemId: number }) {
+  const qc = useQueryClient()
+  const q = useQuery({ queryKey: ['item', itemId, 'better'], queryFn: () => api<{ mode: 'on' | 'off' | null; general: boolean; checked_at?: string | null }>(`/items/${itemId}/better`) })
+  const save = useMutation({ mutationFn: (mode: string | null) => api(`/items/${itemId}/better`, { method: 'PUT', json: { mode } }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['item', itemId, 'better'] }); qc.invalidateQueries({ queryKey: ['inbox'] }) } })
+  if (!q.data) return null
+  const mode = q.data.mode
+  const opts: [string | null, string, string][] = [
+    [null, `As set (${q.data.general ? 'on' : 'off'})`, 'Follows “Look for better releases” in Curate’s settings'],
+    ['on', 'Always', 'Looked for at night even with the general search off'],
+    ['off', 'Never', 'Never looked for; any proposal is removed'],
+  ]
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400"
+      title="Curate looks for a clearly better release at night for titles with a poor file, and proposes it under Fixes. Nothing is grabbed on its own.">
+      Look for better releases
+      <div className="flex overflow-hidden rounded-lg border border-zinc-700">
+        {opts.map(([m, label, hint]) => (
+          <button key={label} title={hint} onClick={() => save.mutate(m)}
+            className={clsx('px-2.5 py-1', mode === m ? 'bg-amber-500/20 text-amber-300' : 'hover:bg-zinc-800')}>{label}</button>
+        ))}
+      </div>
+      {q.data.checked_at && <span className="text-zinc-500">last looked {timeAgo(q.data.checked_at)}</span>}
+    </div>
+  )
+}
+
 export default function Replace({ itemId, kind }: { itemId: number; kind: string }) {
   const cur = useQuery({ queryKey: ['item', itemId, 'replace'], queryFn: () => api<Current>(`/items/${itemId}/replace`), retry: false })
   const [search, setSearch] = useState<{ season?: number } | null>(null)
@@ -70,6 +97,7 @@ export default function Replace({ itemId, kind }: { itemId: number; kind: string
 
   return (
     <div className="space-y-6">
+      {kind !== 'episode' && <BetterToggle itemId={itemId} />}
       <div className="grid gap-4 xl:grid-cols-[1fr_22rem]">
         <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
           <div className="flex items-center justify-between">

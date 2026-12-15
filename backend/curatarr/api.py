@@ -830,10 +830,52 @@ async def dismiss_finding(body: dict = Body()):
     return {"ok": True}
 
 
+@router.get("/items/{item_id}/posters")
+async def posters_where(item_id: int):
+    from . import posterizarr
+    return await _guarded(posterizarr.locate(item_id))
+
+
+@router.post("/items/{item_id}/posters/search")
+async def posters_search(item_id: int, body: dict = Body()):
+    from . import posterizarr
+    return await _guarded(posterizarr.search(item_id, str(body.get("file") or "poster.jpg")))
+
+
+@router.post("/items/{item_id}/posters/replace")
+async def posters_replace(item_id: int, body: dict = Body()):
+    from . import posterizarr
+    return await _guarded(posterizarr.replace(item_id, str(body.get("file") or "poster.jpg"), str(body.get("url") or ""),
+                                              bool(body.get("styled", True))))
+
+
+@router.get("/posterizarr/image")
+async def posterizarr_image(path: str):
+    from fastapi import Response
+    from . import posterizarr
+    data, ctype = await _guarded(posterizarr.image(path))
+    return Response(content=data, media_type=ctype, headers={"Cache-Control": "private, max-age=86400"})
+
+
 @router.post("/fixes/better/{item_id}/grab")
 async def better_grab(item_id: int):
     from . import better
     return {"job_id": await _guarded(better.grab(item_id))}
+
+
+@router.get("/items/{item_id}/better")
+async def better_get(item_id: int):
+    from . import better, curate
+    row = await db.fetchone("SELECT checked_at, found FROM better_check WHERE item_id=?", (item_id,))
+    return {"mode": (await better.prefs()).get(item_id), "general": bool((await curate.settings()).get("better_search")),
+            "checked_at": row and row["checked_at"], "found": bool(row and row["found"])}
+
+
+@router.put("/items/{item_id}/better")
+async def better_put(item_id: int, body: dict = Body()):
+    from . import better
+    await better.set_pref(item_id, body.get("mode"))
+    return {"ok": True}
 
 
 @router.post("/items/{item_id}/better")

@@ -13,10 +13,11 @@ import MetadataEditor from '../components/MetadataEditor'
 import FixMatch from '../components/FixMatch'
 import MediaInfo from '../components/MediaInfo'
 import Replace from '../components/Replace'
+import Posters from '../components/Posters'
 import SubtitleTracks from '../components/SubtitleTracks'
 import { FinalButton, FinalSeriesButton } from '../components/FinalLock'
 
-type Tab = 'overview' | 'files' | 'subtitles' | 'episodes' | 'replace' | 'activity'
+type Tab = 'overview' | 'files' | 'subtitles' | 'episodes' | 'replace' | 'posters' | 'activity'
 
 export default function Detail() {
   const id = Number(useParams().id)
@@ -28,6 +29,7 @@ export default function Detail() {
   const mux = useMutation({ mutationFn: () => api(`/items/${id}/muxarr`, { method: 'POST' }) })
   const conns = useQuery({ queryKey: ['connections'], queryFn: () => api<{ kind: string }[]>('/connections') })
   const hasMuxarr = (conns.data ?? []).some((c) => c.kind === 'muxarr')
+  const hasPosterizarr = (conns.data ?? []).some((c) => c.kind === 'posterizarr')
 
   if (error) return <div className="p-8 text-red-300">{String(error.message)}</div>
   if (!item) return <div className="p-8 text-zinc-500">Loading…</div>
@@ -35,9 +37,10 @@ export default function Detail() {
   const isShow = item.kind === 'show'
   const current: Tab = tab ?? (isShow ? 'episodes' : 'overview')
   const file = item.files[0]
-  const tabs: [Tab, string][] = isShow
-    ? [['episodes', `Episodes (${item.episodes?.length ?? 0})`], ['overview', 'Overview'], ['subtitles', 'Subtitles'], ['replace', 'Replace'], ['activity', 'Activity']]
-    : [['overview', 'Overview'], ['files', `Media info${item.files.length > 1 ? ` (${item.files.length} files)` : ''}`], ['subtitles', 'Subtitles'], ['replace', 'Replace'], ['activity', 'Activity']]
+  const tabs: [Tab, string][] = (isShow
+    ? [['episodes', `Episodes (${item.episodes?.length ?? 0})`], ['overview', 'Overview'], ['subtitles', 'Subtitles'], ['replace', 'Replace'], ['posters', 'Posters'], ['activity', 'Activity']]
+    : [['overview', 'Overview'], ['files', `Media info${item.files.length > 1 ? ` (${item.files.length} files)` : ''}`], ['subtitles', 'Subtitles'], ['replace', 'Replace'], ['posters', 'Posters'], ['activity', 'Activity']]
+  ).filter(([t]) => t !== 'posters' || hasPosterizarr) as [Tab, string][]
   const backTo = item.parent ? `/item/${item.parent.id}` : isShow ? '/series' : '/movies'
   const hasArt = !!(item.plex_art || item.parent)
 
@@ -114,6 +117,7 @@ export default function Detail() {
         {current === 'episodes' && <Episodes episodes={item.episodes ?? []} languages={item.languages} />}
         {current === 'subtitles' && <SubtitleTracks itemId={item.id} kind={item.kind} languages={item.languages} subLangs={file?.sub_langs} />}
         {current === 'replace' && <Replace itemId={item.id} kind={item.kind} />}
+        {current === 'posters' && <Posters itemId={item.id} posterId={item.parent?.id ?? item.id} />}
         {current === 'activity' && <ItemActivity id={item.id} />}
       </div>
     </div>

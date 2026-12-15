@@ -11,7 +11,7 @@ import os
 import sys
 
 import uvicorn  # dev only
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response
 
 MEDIA = sys.argv[1] if len(sys.argv) > 1 else "/tmp/curatarr-media"
@@ -922,8 +922,109 @@ async def bz_manual_download(request: Request):
     return Response(status_code=204)
 
 
+# ---------------------------------------------------------------- Posterizarr (Web UI API)
+
+posterizarr = FastAPI()
+# Asset tree with LibraryFolders on: <Plex library>/<folder name>/<file>.  file → colour.
+PZ_ASSETS: dict[str, str] = {
+    "Movies/Arrival (2016)/poster.jpg": "#2b4a6f", "Movies/Arrival (2016)/background.jpg": "#40566b",
+    "TV Shows/Severance/poster.jpg": "#1f6f5c", "TV Shows/Severance/Season01.jpg": "#6f1f3c",
+}
+PZ = {"running": False, "replaced": []}
+
+
+def _pz_auth(request: Request):
+    if not (request.headers.get("X-API-Key") or request.query_params.get("api_key")):
+        raise HTTPException(401, "API key required")
+
+
+def _jpeg(colour: str, label: str, w=400, h=600) -> bytes:
+    import io
+    from PIL import Image, ImageDraw
+    img = Image.new("RGB", (w, h), colour)
+    ImageDraw.Draw(img).text((16, h - 40), label[:40], fill="white")
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=80)
+    return buf.getvalue()
+
+
+@posterizarr.get("/api/status")
+def pz_status(request: Request):
+    _pz_auth(request)
+    return {"running": PZ["running"]}
+
+
+@posterizarr.get("/api/folder-view/browse")
+def pz_browse(request: Request, path: str | None = None):
+    _pz_auth(request)
+    prefix = (path.strip("/") + "/") if path else ""
+    names = {}
+    for p in PZ_ASSETS:
+        if p.startswith(prefix):
+            rest = p[len(prefix):].split("/")
+            names[rest[0]] = "folder" if len(rest) > 1 else "asset"
+    if path and not names:
+        raise HTTPException(404, "Folder not found")
+    items = [{"type": t, "name": n, "path": prefix + n, "modified": 1765000000 + len(PZ["replaced"]),
+              **({"url": f"/poster_assets/{prefix}{n}", "asset_type": "background" if "background" in n else
+                  "season" if n.startswith("Season") else "poster", "size": 50000} if t == "asset" else {})}
+             for n, t in sorted(names.items())]
+    return {"success": True, "path": prefix.rstrip("/"), "items": items}
+
+
+@posterizarr.get("/poster_assets/{path:path}")
+def pz_asset(path: str, request: Request):
+    _pz_auth(request)
+    if path not in PZ_ASSETS:
+        raise HTTPException(404)
+    return Response(_jpeg(PZ_ASSETS[path], path.split("/")[-1]), media_type="image/jpeg")
+
+
+@posterizarr.get("/_preview/{n}.jpg")
+def pz_preview(n: int):
+    return Response(_jpeg(["#7a3", "#a37", "#37a", "#a73", "#3a7", "#73a"][n % 6], f"candidate {n}"), media_type="image/jpeg")
+
+
+@posterizarr.post("/api/assets/fetch-replacements")
+async def pz_fetch(request: Request):
+    _pz_auth(request)
+    body = await request.json()
+    PZ["last_fetch"] = body
+    mk = lambda n, src, lang: {"source": src, "url": f"http://localhost:8000/_preview/{n}.jpg",
+                               "original_url": f"http://localhost:8000/_preview/{n}.jpg", "language": lang,
+                               "vote_average": 5.0 + n / 2, "width": 2000, "height": 3000}
+    return {"success": True, "results": {"tmdb": [mk(1, "TMDB", "en"), mk(2, "TMDB", None), mk(3, "TMDB", "sv")],
+                                         "tvdb": [mk(4, "TVDB", "en")] if body.get("media_type") == "tv" else [],
+                                         "fanart": [mk(5, "Fanart.tv", "en")]}}
+
+
+@posterizarr.post("/api/assets/replace-from-url")
+def pz_replace(request: Request):
+    _pz_auth(request)
+    q = dict(request.query_params)
+    if PZ["running"] and q.get("add_to_queue") != "true":
+        raise HTTPException(409, "Cannot replace assets while Posterizarr is running. Please wait or use 'Add to Queue'.")
+    PZ["replaced"].append(q)
+    if q.get("add_to_queue") == "true":
+        return {"success": True, "queued": True, "message": "Asset replacement added to queue", "queue_id": len(PZ["replaced"])}
+    PZ_ASSETS[q["asset_path"]] = "#b8860b"
+    return {"success": True, "message": "Asset replaced successfully", "path": q["asset_path"], "queued": False}
+
+
+@posterizarr.post("/_test/running")
+def pz_running(on: bool = True):
+    PZ["running"] = on
+    return PZ
+
+
+@posterizarr.get("/_test/replaced")
+def pz_replaced():
+    return PZ
+
+
 if __name__ == "__main__":
     import threading
+    threading.Thread(target=lambda: uvicorn.run(posterizarr, port=8000, log_level="warning"), daemon=True).start()
     threading.Thread(target=lambda: uvicorn.run(muxarr, port=8183, log_level="warning"), daemon=True).start()
     threading.Thread(target=lambda: uvicorn.run(arr, port=7878, log_level="warning"), daemon=True).start()
     threading.Thread(target=lambda: uvicorn.run(bazarr, port=6767, log_level="warning"), daemon=True).start()
