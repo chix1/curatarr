@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+import re
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
@@ -203,6 +204,8 @@ async def put_settings(body: dict = Body()):
         if key == "shrink":
             value = {**(await db.get_setting("shrink") or {}), **value}
             value["vmaf"] = max(90.0, min(99.0, float(value.get("vmaf", 95))))
+            if value.get("encoder") not in (None, "libsvtav1", "av1_qsv"):
+                raise HTTPException(422, "encoder must be libsvtav1 or av1_qsv")
             value.pop("crf", None)
             value.pop("ssim", None)
             value["preset"] = max(2, min(12, int(value.get("preset", 6))))
@@ -861,21 +864,47 @@ async def shrink_action(file_id: int, action: str):
     return await _guarded(fn(file_id))
 
 
-@router.post("/items/{item_id}/shrink/test")
-async def shrink_test_now(item_id: int):
+@router.get("/shrink/{file_id}/clip/{which}")
+async def shrink_clip(file_id: int, which: str):
+    from fastapi.responses import FileResponse
     from . import shrink
+    if not re.fullmatch(r"(orig|av1)[0-2]?", which):
+        raise HTTPException(404, "No such clip")
+    p = shrink.clip_dir(file_id) / f"{which}.mp4"
+    if not p.exists():
+        raise HTTPException(404, "No clip – test the title again")
+    return FileResponse(p, media_type="video/mp4")
+
+
+@router.post("/shrink/gpu-check")
+async def shrink_gpu_check():
+    from . import shrink
+    return await shrink.gpu_status(fresh=True)
+
+
+@router.get("/shrink/gpu")
+async def shrink_gpu():
+    from . import shrink
+    return await shrink.gpu_status()
+
+
+@router.post("/items/{item_id}/shrink/test")
+async def shrink_test_now(item_id: int, body: dict | None = Body(None)):
+    from . import shrink
+    season = (body or {}).get("season")
+    file_ids = (body or {}).get("file_ids")
     ok, why = await shrink.ready()
     if not ok:
         raise HTTPException(409, why)
     it = await db.fetchone("SELECT title FROM item WHERE id=?", (item_id,))
-    return {"job_id": await jobs.start(f"shrink-test:{item_id}", f"Test shrinking “{(it or {}).get('title')}”",
-                                       lambda job: shrink.test_now(job, item_id), item_id=item_id)}
+    return {"job_id": await jobs.start(f"shrink-test:{item_id}:{season}:{file_ids}", f"Test shrinking “{(it or {}).get('title')}”",
+                                       lambda job: shrink.test_now(job, item_id, season, file_ids), item_id=item_id)}
 
 
 @router.get("/items/{item_id}/shrink")
 async def shrink_item(item_id: int):
     from . import shrink
-    return await shrink.for_item(item_id)
+    return await _guarded(shrink.for_item(item_id))
 
 
 @router.put("/items/{item_id}/shrink")

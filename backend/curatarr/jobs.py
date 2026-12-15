@@ -76,6 +76,15 @@ class Job:
             logs.write("debug" if ms < 2000 else "info", "job", f"Step: {self._step[0]}", duration_ms=ms)
         self._step = (text, now)
 
+    async def set_progress(self, fraction: float, message: str | None = None, step: bool = False):
+        """Progress within a long step (0–1) and what it's doing now. step=True starts a new logged step;
+        otherwise the text only updates what's shown (an encode's percentage, say)."""
+        if message and step:
+            self._log_step(message)
+        await db.execute("UPDATE job SET progress=?, message=coalesce(?, message) WHERE id=?",
+                         (max(0.0, min(float(fraction), 1.0)), message, self.id))
+        await self._push()
+
     async def message(self, text):
         self._log_step(text)
         await db.execute("UPDATE job SET message=? WHERE id=?", (text, self.id))

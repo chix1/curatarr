@@ -103,7 +103,7 @@ export function CuratePanel() {
   )
 }
 
-type ShrinkCfg = { enabled: boolean; auto: boolean; vmaf: number; preset: number; min_saving_pct: number; keep_days: number
+type ShrinkCfg = { enabled: boolean; auto: boolean; encoder: string; vmaf: number; preset: number; min_saving_pct: number; keep_days: number
   include_locked: boolean; smaller_releases: boolean; tests_per_night: number }
 
 function ShrinkSettings() {
@@ -111,6 +111,7 @@ function ShrinkSettings() {
   const q = useQuery({ queryKey: ['shrink'], queryFn: () => api<{ settings: ShrinkCfg; vmaf: boolean; ready: boolean; why_not?: string | null; saved: number; counts: Record<string, number> }>('/shrink') })
   const save = useMutation({ mutationFn: (v: Partial<ShrinkCfg>) => api('/settings', { method: 'PUT', json: { shrink: v } }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['shrink'] }) })
+  const gpu = useMutation({ mutationFn: () => api<{ ok: boolean; message: string }>('/shrink/gpu-check', { method: 'POST' }) })
   if (!q.data) return null
   const c = q.data.settings
   const num = (k: keyof ShrinkCfg, min: number, max: number, w = 'w-14') => (
@@ -133,6 +134,20 @@ function ShrinkSettings() {
       <label className="flex items-center gap-2" title="Only the picture is re-encoded; audio, subtitles and chapters are copied untouched. Off: titles locked as final are never touched.">
         <input type="checkbox" checked={c.include_locked} onChange={(e) => save.mutate({ include_locked: e.target.checked })} className="accent-amber-500" />Also titles locked as final
       </label>
+      <label className="flex items-center gap-2" title="The GPU is much faster; its files are usually somewhat bigger at the same VMAF. A title tested with one encoder must be tested again after switching.">Encoder
+        <select value={c.encoder} onChange={(e) => save.mutate({ encoder: e.target.value })}
+          className="rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-zinc-100">
+          <option value="libsvtav1">CPU (SVT-AV1)</option>
+          <option value="av1_qsv">Intel GPU (Quick Sync)</option>
+        </select>
+      </label>
+      {c.encoder === 'av1_qsv' && (
+        <span className="flex items-center gap-2">
+          <button onClick={() => gpu.mutate()} disabled={gpu.isPending} className="rounded-lg border border-zinc-700 px-2.5 py-1 text-xs hover:border-amber-500/60">
+            {gpu.isPending ? 'Checking…' : 'Check GPU'}</button>
+          {gpu.data && <span className={gpu.data.ok ? 'text-xs text-emerald-300' : 'text-xs text-red-300'}>{gpu.data.message}</span>}
+        </span>
+      )}
       <label className="flex items-center gap-2" title="ab-av1 picks the highest CRF whose samples still reach this VMAF (95 is ab-av1's default)">Minimum VMAF {num('vmaf', 90, 99)}</label>
       <label className="flex items-center gap-2">At least {num('min_saving_pct', 5, 80)} % smaller</label>
       <label className="flex items-center gap-2">Test {num('tests_per_night', 0, 200)} a night</label>

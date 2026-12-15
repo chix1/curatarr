@@ -103,6 +103,14 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
   Dockerfile uses) because ab-av1 needs VMAF; the image build fails if VMAF, SVT-AV1 or x265 is missing. HDR10 is kept
   (signalling, mastering display and light levels, verified); Dolby Vision, HDR10+, HLG, files still shared with a
   torrent and – unless allowed – titles locked as final are left alone. "Look for smaller releases" asks Radarr/Sonarr for the same quality at most 60 % of the size
+- [x] **AV1 page** (a tab on every movie, series and episode): Intel GPU status checked step by step (device in the
+  container, permission, Intel driver, a real AV1 test encode), the encoder in use, Test / Shrink now / Shrink
+  tonight / Undo per file and per season, a live progress bar that says what is happening (each sample ab-av1
+  encodes and measures, each CRF tried with its VMAF and size, the encode's percentage, speed and time left, the
+  checks and the swap), figures before / predicted / after (size, saving, codec, bitrate, GB per hour, VMAF, CRF,
+  encode time), how ab-av1 searched, and three 20-second clips from the film to compare frame by frame with the
+  original. AV1 jobs run one at a time. With an Intel GPU (Arc and newer) passed to the container (`--device=/dev/dri`)
+  encoding can use Quick Sync (`av1_qsv`, ab-av1's own support); the image carries Intel's media driver and VPL runtime
 - [x] **Metadata gaps** (Curate, Identify): fields Plex has left empty – summary, year, release date, genres,
   studio, content rating – are filled from Radarr/Sonarr and locked; nothing with a value or a lock is changed.
   A title without a poster is listed under Fixes

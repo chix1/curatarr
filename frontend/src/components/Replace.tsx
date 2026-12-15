@@ -61,7 +61,7 @@ export function ScoreBar({ score, cutoff }: { score?: number | null; cutoff?: nu
 type BetterInfo = { mode: 'on' | 'off' | null; general: boolean; locked: boolean; checked_at?: string | null
   seasons: { season: number; mode: 'on' | 'off' | null; episodes: number; locked: number }[] }
 
-function ModePicker({ mode, inherited, onPick, disabled }: { mode: string | null; inherited: string; onPick: (m: string | null) => void; disabled?: boolean }) {
+export function ModePicker({ mode, inherited, onPick, disabled }: { mode: string | null; inherited: string; onPick: (m: string | null) => void; disabled?: boolean }) {
   const opts: [string | null, string, string][] = [
     [null, `As set (${inherited})`, 'Follows the setting above'],
     ['on', 'Always', 'Looked for at night even with the general search off'],
@@ -113,59 +113,6 @@ function BetterToggle({ itemId }: { itemId: number }) {
   )
 }
 
-type ShrinkInfo = { mode: 'on' | 'off' | null; general: boolean; season_modes: Record<string, 'on' | 'off'>
-  files: { file_id: number; name: string; status: string; note?: string | null; old_size?: number; new_size?: number; quality?: { metric: string; mean: number; bar?: number } | null; can_undo: boolean }[] }
-
-function ShrinkToggle({ itemId, seasons }: { itemId: number; seasons: number[] }) {
-  const qc = useQueryClient()
-  const q = useQuery({ queryKey: ['item', itemId, 'shrink'], queryFn: () => api<ShrinkInfo>(`/items/${itemId}/shrink`) })
-  const done = () => { qc.invalidateQueries({ queryKey: ['item', itemId, 'shrink'] }); qc.invalidateQueries({ queryKey: ['inbox'] }) }
-  const save = useMutation({ mutationFn: (v: { mode: string | null; season?: number }) => api(`/items/${itemId}/shrink`, { method: 'PUT', json: v }), onSuccess: done })
-  const act = useMutation({ mutationFn: (v: { id: number; action: string }) => api(`/shrink/${v.id}/${v.action}`, { method: 'POST' }), onSuccess: done })
-  const testNow = useMutation({ mutationFn: () => api(`/items/${itemId}/shrink/test`, { method: 'POST' }) })
-  if (!q.data) return null
-  const d = q.data
-  const top = d.mode ?? (d.general ? 'on' : 'off')
-  const STATUS: Record<string, string> = { tested: 'proposed', approved: 'shrinks tonight', encoding: 'encoding', done: 'shrunk', failed: 'failed',
-    unsuitable: 'not worth it', undone: 'undone' }
-  return (
-    <div className="space-y-2 text-xs text-zinc-400" title="AV1 re-encode of the picture at night, after a sample test; audio, subtitles and chapters untouched">
-      <div className="flex flex-wrap items-center gap-2">
-        Shrink to AV1
-        <ModePicker mode={d.mode} inherited={d.general ? 'on' : 'off'} onPick={(m) => save.mutate({ mode: m })} />
-        <button onClick={() => testNow.mutate()} disabled={testNow.isPending || testNow.isSuccess}
-          title="ab-av1 searches the best setting on samples now, outside the night window. Nothing is changed: a proposal shows up here and under Fixes."
-          className="rounded-lg border border-zinc-700 px-2.5 py-1 hover:border-amber-500/60">{testNow.isSuccess ? 'Testing – see Activity' : 'Test now'}</button>
-        {testNow.isError && <span className="text-red-300">{(testNow.error as Error).message}</span>}
-      </div>
-      {seasons.length > 0 && (
-        <div className="flex flex-wrap gap-x-5 gap-y-2 pl-1">
-          {seasons.map((s) => (
-            <div key={s} className="flex items-center gap-2">
-              <span className="w-16 text-zinc-500">{s === 0 ? 'Specials' : `Season ${s}`}</span>
-              <ModePicker mode={d.season_modes[String(s)] ?? null} inherited={top} onPick={(m) => save.mutate({ mode: m, season: s })} />
-            </div>
-          ))}
-        </div>
-      )}
-      {d.files.map((f) => (
-        <div key={f.file_id} className="flex flex-wrap items-center gap-2 pl-1">
-          <span className="text-zinc-300">{f.name}</span>
-          <span className="rounded bg-zinc-800 px-1.5 py-0.5">{STATUS[f.status] ?? f.status}</span>
-          {f.old_size && f.new_size ? <span>{formatBytes(f.old_size)} → {f.status === 'done' ? '' : 'about '}{formatBytes(f.new_size)}</span> : null}
-          {f.quality && <span>{f.quality.metric} {f.quality.mean}</span>}
-          {f.note && <span className="text-zinc-500">{f.note}</span>}
-          {f.status === 'tested' && <button onClick={() => act.mutate({ id: f.file_id, action: 'approve' })} className="rounded border border-amber-500/40 px-2 py-0.5 text-amber-200">Shrink tonight</button>}
-          {['tested', 'approved', 'failed'].includes(f.status) && <button onClick={() => act.mutate({ id: f.file_id, action: 'now' })}
-            title="Encode it now, outside the night window, at the lowest priority" className="rounded border border-amber-500/40 px-2 py-0.5 text-amber-200">Shrink now</button>}
-          {f.status === 'approved' && <button onClick={() => act.mutate({ id: f.file_id, action: 'cancel' })} className="rounded border border-zinc-700 px-2 py-0.5">Cancel</button>}
-          {f.can_undo && <button onClick={() => act.mutate({ id: f.file_id, action: 'undo' })} className="rounded border border-zinc-700 px-2 py-0.5 hover:border-red-500/60">Undo (put the original back)</button>}
-        </div>
-      ))}
-    </div>
-  )
-}
-
 export default function Replace({ itemId, kind }: { itemId: number; kind: string }) {
   const cur = useQuery({ queryKey: ['item', itemId, 'replace'], queryFn: () => api<Current>(`/items/${itemId}/replace`), retry: false })
   const [search, setSearch] = useState<{ season?: number } | null>(null)
@@ -179,7 +126,6 @@ export default function Replace({ itemId, kind }: { itemId: number; kind: string
   return (
     <div className="space-y-6">
       {kind !== 'episode' && <BetterToggle itemId={itemId} />}
-      {kind !== 'episode' && <ShrinkToggle itemId={itemId} seasons={(c.seasons ?? []).map((x: { season: number }) => x.season)} />}
       <div className="grid gap-4 xl:grid-cols-[1fr_22rem]">
         <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
           <div className="flex items-center justify-between">

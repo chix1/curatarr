@@ -14,10 +14,11 @@ import FixMatch from '../components/FixMatch'
 import MediaInfo from '../components/MediaInfo'
 import Replace from '../components/Replace'
 import Posters from '../components/Posters'
+import ShrinkPage from '../components/ShrinkPage'
 import SubtitleTracks from '../components/SubtitleTracks'
 import { FinalButton, FinalSeriesButton } from '../components/FinalLock'
 
-type Tab = 'overview' | 'files' | 'subtitles' | 'episodes' | 'replace' | 'posters' | 'activity'
+type Tab = 'overview' | 'files' | 'subtitles' | 'episodes' | 'replace' | 'av1' | 'posters' | 'activity'
 
 export default function Detail() {
   const id = Number(useParams().id)
@@ -38,8 +39,8 @@ export default function Detail() {
   const current: Tab = tab ?? (isShow ? 'episodes' : 'overview')
   const file = item.files[0]
   const tabs: [Tab, string][] = (isShow
-    ? [['episodes', `Episodes (${item.episodes?.length ?? 0})`], ['overview', 'Overview'], ['subtitles', 'Subtitles'], ['replace', 'Replace'], ['posters', 'Posters'], ['activity', 'Activity']]
-    : [['overview', 'Overview'], ['files', `Media info${item.files.length > 1 ? ` (${item.files.length} files)` : ''}`], ['subtitles', 'Subtitles'], ['replace', 'Replace'], ['posters', 'Posters'], ['activity', 'Activity']]
+    ? [['episodes', `Episodes (${item.episodes?.length ?? 0})`], ['overview', 'Overview'], ['subtitles', 'Subtitles'], ['replace', 'Replace'], ['av1', 'AV1'], ['posters', 'Posters'], ['activity', 'Activity']]
+    : [['overview', 'Overview'], ['files', `Media info${item.files.length > 1 ? ` (${item.files.length} files)` : ''}`], ['subtitles', 'Subtitles'], ['replace', 'Replace'], ['av1', 'AV1'], ['posters', 'Posters'], ['activity', 'Activity']]
   ).filter(([t]) => t !== 'posters' || hasPosterizarr) as [Tab, string][]
   const backTo = item.parent ? `/item/${item.parent.id}` : isShow ? '/series' : '/movies'
   const hasArt = !!(item.plex_art || item.parent)
@@ -117,6 +118,7 @@ export default function Detail() {
         {current === 'episodes' && <Episodes episodes={item.episodes ?? []} languages={item.languages} />}
         {current === 'subtitles' && <SubtitleTracks itemId={item.id} kind={item.kind} languages={item.languages} subLangs={file?.sub_langs} />}
         {current === 'replace' && <Replace itemId={item.id} kind={item.kind} />}
+        {current === 'av1' && <ShrinkPage itemId={item.id} />}
         {current === 'posters' && <Posters itemId={item.id} posterId={item.parent?.id ?? item.id} />}
         {current === 'activity' && <ItemActivity id={item.id} />}
       </div>

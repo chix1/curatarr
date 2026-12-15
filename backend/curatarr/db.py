@@ -212,6 +212,7 @@ async def connect() -> aiosqlite.Connection:
     await _db.executescript(watch.SCHEMA)
     from . import shrink
     await _db.executescript(shrink.SCHEMA)
+    await shrink.migrate(_db)
     from . import metadata
     await _db.executescript(metadata.FILL_SCHEMA)
     await damaged.migrate(_db)

@@ -38,8 +38,12 @@ RUN apk add --no-cache curl tar xz \
 # --- app --------------------------------------------------------------------
 FROM python:3.13-slim
 COPY docker/build_dicts.sh /tmp/build_dicts.sh
-RUN apt-get update \
+# Intel GPUs (Arc and newer): AV1 encoding through Quick Sync needs the full Intel media driver (non-free;
+# the free build has no AV1 encoder) and Intel's VPL GPU runtime.
+RUN sed -i 's/^Components: main$/Components: main non-free non-free-firmware/' /etc/apt/sources.list.d/debian.sources \
+ && apt-get update \
  && apt-get install -y --no-install-recommends mkvtoolnix tini tzdata \
+ && apt-get install -y --no-install-recommends intel-media-va-driver-non-free libmfx-gen1.2 \
  && apt-get install -y --no-install-recommends hunspell-tools hunspell-sv hunspell-en-us hunspell-en-gb \
  && sh /tmp/build_dicts.sh /usr/share/curatarr/dict \
  && apt-get purge -y hunspell-tools hunspell-sv hunspell-en-us hunspell-en-gb && apt-get autoremove -y \
@@ -56,9 +60,13 @@ COPY --from=ffmpeg /out/ffmpeg /out/ffprobe /usr/local/bin/
 RUN ffmpeg -hide_banner -filters | grep -q " libvmaf " \
  && ffmpeg -hide_banner -encoders | grep -q " libsvtav1 " \
  && ffmpeg -hide_banner -encoders | grep -q " libx265 " \
+ && ffmpeg -hide_banner -encoders | grep -q " av1_qsv " \
+ && test -f /usr/lib/x86_64-linux-gnu/dri/iHD_drv_video.so \
  && ffprobe -hide_banner -version | head -1 && ab-av1 --version
 
 ENV CURATARR_CONFIG=/config \
+    LIBVA_DRIVER_NAME=iHD \
+    LIBVA_DRIVERS_PATH=/usr/lib/x86_64-linux-gnu/dri \
     CURATARR_STATIC=/app/static \
     PYTHONUNBUFFERED=1 \
     PUID=99 PGID=100

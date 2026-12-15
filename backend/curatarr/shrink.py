@@ -54,11 +54,24 @@ CREATE TABLE IF NOT EXISTS shrink_pref (
     PRIMARY KEY (item_id, season)
 );
 """
-DEFAULTS = {"enabled": False, "auto": False, "preset": 6, "min_saving_pct": 25, "vmaf": 95.0,
+ENCODERS = {"libsvtav1": "CPU (SVT-AV1)", "av1_qsv": "Intel GPU (Quick Sync)"}
+DEFAULTS = {"enabled": False, "auto": False, "encoder": "libsvtav1", "preset": 6, "min_saving_pct": 25, "vmaf": 95.0,
             "tests_per_night": 10, "keep_days": 7, "include_locked": False, "smaller_releases": False}
 MODERN = {"av1"}
 MIN_BPP = {"h264": 0.06, "hevc": 0.045, "mpeg2video": 0.0, "vc1": 0.0, "mpeg4": 0.0, "vp9": 0.05}
 SAMPLE_S = 20
+
+
+STAT_COLS = {"encoder": "TEXT", "attempts": "TEXT", "test_seconds": "REAL", "encode_seconds": "REAL",
+             "started_at": "TEXT", "done_at": "TEXT", "before": "TEXT", "after": "TEXT"}
+
+
+async def migrate(conn):
+    """Columns added after the table first shipped."""
+    cols = {r[1] for r in await (await conn.execute("PRAGMA table_info(shrink_state)")).fetchall()}
+    for c, t in STAT_COLS.items():
+        if c not in cols:
+            await conn.execute(f"ALTER TABLE shrink_state ADD COLUMN {c} {t}")
 
 
 def _now() -> str:
@@ -87,6 +100,60 @@ async def _run(args: list[str], timeout: float | None = None) -> tuple[int, str]
         await proc.wait()
         raise
     return proc.returncode, (err or b"").decode(errors="replace") + (out or b"").decode(errors="replace")
+
+
+async def _run_live(args: list[str], on_line, timeout: float | None = None) -> tuple[int, str]:
+    """Run at the lowest priority and hand every output line (stdout and stderr) to on_line as it comes,
+    so a job can show what ab-av1 / ffmpeg is doing. Returns (exit code, the last 200 lines)."""
+    proc = await asyncio.create_subprocess_exec(*_prio(), *args, stdin=asyncio.subprocess.DEVNULL,
+                                                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    tail: list[str] = []
+
+    async def pump(stream):
+        buf = b""
+        while True:
+            chunk = await stream.read(4096)
+            if not chunk:
+                break
+            buf += chunk
+            parts = re.split(rb"[\r\n]", buf)
+            buf = parts.pop()
+            for raw in parts:
+                line = raw.decode(errors="replace").strip()
+                if line:
+                    tail.append(line)
+                    del tail[:-200]
+                    try:
+                        await on_line(line)
+                    except Exception:  # a display problem must never stop the encode
+                        pass
+        if buf.strip():
+            tail.append(buf.decode(errors="replace").strip())
+
+    try:
+        await asyncio.wait_for(asyncio.gather(pump(proc.stdout), pump(proc.stderr), proc.wait()), timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return -1, "timed out"
+    except asyncio.CancelledError:
+        proc.kill()
+        await proc.wait()
+        raise
+    return proc.returncode, "\n".join(tail)
+
+
+class Progress:
+    """One file's share of a job: shows the step and the percentage inside the job's overall bar."""
+
+    def __init__(self, job, index: int = 0, count: int = 1, name: str = ""):
+        self.job, self.i, self.n, self.name = job, index, max(count, 1), name
+
+    async def __call__(self, fraction: float, text: str, step: bool = False):
+        if not self.job:
+            return
+        prefix = f"{self.name}: " if self.name else ""
+        await self.job.set_progress((self.i + max(0.0, min(fraction, 1.0))) / self.n, prefix + text, step)
 
 
 _vmaf: bool | None = None
@@ -168,8 +235,8 @@ async def candidates(cfg: dict) -> list[dict]:
             continue                          # tested, done or unsuitable for this version – or you undid it
         v = json.loads(f["video"] or "{}")
         codec = v.get("codec")
-        if not codec or codec in MODERN or _hdr_kind(v) not in (None, "hdr10"):
-            continue                          # DV / HDR10+ wouldn't survive; HLG isn't verified
+        if not codec or codec in MODERN or not _hdr_ok(v, cfg):
+            continue                          # DV / HDR10+ wouldn't survive; HLG (and HDR10 on the GPU) isn't verified
         bpp = checks.bits_per_pixel(f, v, json.loads(f["audio"] or "[]"))
         if bpp is None or bpp < MIN_BPP.get(codec, 0.06):
             continue
@@ -185,6 +252,90 @@ def ab_av1() -> str | None:
     return shutil.which("ab-av1", path=os.environ.get("CURATARR_BIN", "") + os.pathsep + os.environ.get("PATH", ""))
 
 
+def _enc_args(cfg: dict) -> list[str]:
+    """ab-av1's encoder options. With Quick Sync ab-av1 itself maps the CRF to -global_quality and turns on
+    look-ahead; the GPU's own default preset is used. With SVT-AV1: Curatarr's preset (6)."""
+    if cfg.get("encoder") == "av1_qsv":
+        return ["-e", "av1_qsv", "--pix-format", "yuv420p10le"]
+    return ["--preset", str(int(cfg["preset"])), "--pix-format", "yuv420p10le"]
+
+
+def _hdr_ok(v: dict, cfg: dict) -> bool:
+    """SDR always; HDR10 only with SVT-AV1, where keeping its metadata is verified."""
+    kind = _hdr_kind(v)
+    return kind is None or (kind == "hdr10" and cfg.get("encoder", "libsvtav1") == "libsvtav1")
+
+
+CLIP_S = 20
+
+
+def clip_dir(file_id: int) -> Path:
+    return Path(os.environ.get("CURATARR_CONFIG", "/config")) / "cache" / "shrink" / str(int(file_id))
+
+
+async def make_clip(f: dict, crf: float, cfg: dict, prog=None) -> int:
+    """Three 20-second stretches (a quarter, half and three quarters in): each as the original (copied, not
+    re-encoded) and as ab-av1 encodes it at the CRF the test found – the same frames, to compare in the
+    browser. Returns how many were made."""
+    d = clip_dir(f["id"])
+    shutil.rmtree(d, ignore_errors=True)
+    d.mkdir(parents=True, exist_ok=True)
+    dur = float(f.get("duration") or 0)
+    v = json.loads(f.get("video") or "{}")
+    tag = ["-tag:v", "hvc1"] if v.get("codec") == "hevc" else []
+    made = 0
+    for i, at in enumerate((0.25, 0.5, 0.75)):
+        if prog:
+            await prog(i / 3, f"making comparison clip {i + 1} of 3", step=i == 0)
+        start = max(0.0, dur * at - CLIP_S / 2)
+        src = d / f"part{i}.mkv"
+        code, _ = await _run(["ffmpeg", "-hide_banner", "-v", "error", "-y", "-ss", f"{start:.2f}", "-i", f["local_path"], "-t", str(CLIP_S),
+                              "-map", "0:v:0", "-c", "copy", "-an", "-sn", "-dn", str(src)], 300)
+        if code != 0:
+            continue
+        c1, _ = await _run(["ffmpeg", "-hide_banner", "-v", "error", "-y", "-i", str(src), "-c", "copy", *tag, "-movflags", "+faststart",
+                            str(d / f"orig{i}.mp4")], 300)
+        c2, _ = await _run([ab_av1(), "encode", "-i", str(src), "-o", str(d / f"av1{i}.mp4"), "--crf", str(crf), *_enc_args(cfg),
+                            "--video-only"], 1800)
+        src.unlink(missing_ok=True)
+        if c1 == 0 and c2 == 0:
+            (d / f"part{i}.json").write_text(json.dumps({"at": start, "orig": (d / f"orig{i}.mp4").stat().st_size,
+                                                         "av1": (d / f"av1{i}.mp4").stat().st_size}))
+            made += 1
+    return made
+
+async def gpu_check() -> dict:
+    """Can Curatarr encode AV1 on an Intel GPU? Step by step, so it's clear where it stops:
+    the device is in the container, Curatarr may open it, the Intel driver starts, AV1 encodes."""
+    import glob
+    steps = []
+
+    def step(label, ok, detail=""):
+        steps.append({"label": label, "ok": ok, "detail": detail})
+        return ok
+
+    devices = sorted(glob.glob("/dev/dri/renderD*"))
+    if not step("GPU device in the container", bool(devices), ", ".join(devices) or
+                "none – add the device /dev/dri to the Curatarr container in Unraid (Add another Path, Port, Variable, Label or Device → Device)"):
+        return {"ok": False, "steps": steps, "message": steps[-1]["detail"]}
+    readable = [d for d in devices if os.access(d, os.R_OK | os.W_OK)]
+    if not step("Curatarr may use it", bool(readable), ", ".join(readable) or
+                "no permission – restart the container (it joins the device's group at start)"):
+        return {"ok": False, "steps": steps, "message": steps[-1]["detail"]}
+    code, out = await _run(["ffmpeg", "-hide_banner", "-v", "error", "-init_hw_device", f"vaapi=va:{readable[0]}",
+                            "-init_hw_device", "qsv=qs@va", "-f", "lavfi", "-i", "nullsrc=s=64x64", "-t", "0.04", "-f", "null", "-"], 60)
+    if not step("Intel driver starts (VA-API and Quick Sync)", code == 0, out.strip()[-300:] if code else "iHD driver, oneVPL runtime"):
+        return {"ok": False, "steps": steps, "message": "The Intel driver didn't start: " + steps[-1]["detail"]}
+    t0 = time.monotonic()
+    code, out = await _run(["ffmpeg", "-hide_banner", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24",
+                            "-t", "5", "-pix_fmt", "p010le", "-c:v", "av1_qsv", "-f", "null", "-"], 120)
+    secs = time.monotonic() - t0
+    if not step("AV1 encoding on the GPU", code == 0, f"5 s of 1080p in {secs:.1f} s ({120 / max(secs, 0.01):.0f} fps)" if code == 0
+                else out.strip()[-300:]):
+        return {"ok": False, "steps": steps, "message": "The GPU didn't encode AV1: " + steps[-1]["detail"]}
+    return {"ok": True, "steps": steps, "message": f"Intel GPU encodes AV1 – {steps[-1]['detail']}"}
+
+
 async def ready() -> tuple[bool, str]:
     """(usable, why not): ab-av1 present and ffmpeg built with VMAF."""
     if not ab_av1():
@@ -194,39 +345,63 @@ async def ready() -> tuple[bool, str]:
     return True, ""
 
 
-async def test(f: dict, cfg: dict, tmpdir: Path, job=None) -> dict:
-    """ab-av1 crf-search: {ok, crf, quality, new_size, seconds, note}."""
-    args = [ab_av1(), "crf-search", "-i", f["local_path"], "--preset", str(int(cfg["preset"])), "--pix-format", "yuv420p10le",
+async def test(f: dict, cfg: dict, tmpdir: Path, job=None, prog=None) -> dict:
+    """ab-av1 crf-search: {ok, crf, quality, new_size, seconds, attempts, note}. Progress: each sample
+    encoded and measured, and each CRF tried with its VMAF and size, as ab-av1 reports them."""
+    enc = ENCODERS.get(cfg.get("encoder"), "CPU")
+    args = [ab_av1(), "crf-search", "-i", f["local_path"], *_enc_args(cfg),
             "--min-vmaf", str(float(cfg["vmaf"])), "--max-encoded-percent", str(100 - int(cfg["min_saving_pct"])),
             "--temp-dir", str(tmpdir), "--cache", "false", "--stdout-format", "json"]
-    code, out = await _run(args, 6 * 3600)
-    done = fail = None
-    last = None
-    for line in out.splitlines():
-        line = line.strip()
-        if not line.startswith("{"):
-            continue
-        try:
-            msg = json.loads(line)
-        except ValueError:
-            continue
-        if msg.get("type") == "crf-search-done":
-            done = msg
-        elif msg.get("type") == "crf-search-error":
-            fail = msg
-        elif msg.get("type") == "sample-encode-done":
-            last = msg
+    state = {"done": None, "fail": None, "last": None, "attempts": []}
+    started = time.monotonic()
+
+    async def line(l: str):
+        if l.startswith("{"):
+            try:
+                msg = json.loads(l)
+            except ValueError:
+                return
+            t = msg.get("type")
+            if t == "sample-encode-done":
+                state["last"] = msg
+                state["attempts"].append({"crf": msg.get("crf"), "vmaf": msg.get("vmaf"), "percent": msg.get("predicted_encode_percent")})
+            elif t == "crf-search-done":
+                state["done"] = msg
+            elif t == "crf-search-error":
+                state["fail"] = msg
+            return
+        if not prog:
+            return
+        n = len(state["attempts"])
+        m = re.search(r"encoding sample (\d+)/(\d+) crf ([\d.]+)", l)
+        if m:
+            await prog(min(0.9, n / 8), f"try {n + 1}: encoding sample {m.group(1)} of {m.group(2)} at CRF {m.group(3)} ({enc})")
+            return
+        if "ab_av1::vmaf" in l:
+            await prog(min(0.9, n / 8 + 0.05), f"try {n + 1}: measuring VMAF against the original")
+            return
+        m = re.search(r"crf ([\d.]+) VMAF ([\d.]+) \((\d+)%\)", l)
+        if m and "crf_search" in l:
+            await prog(min(0.9, n / 8), f"try {n}: CRF {m.group(1)} gives VMAF {m.group(2)} at {m.group(3)} % of the size", step=True)
+
+    if prog:
+        await prog(0, f"ab-av1 looks for the best setting on samples ({enc})", step=True)
+    code, out = await _run_live(args, line, 6 * 3600)
+    secs = time.monotonic() - started
+    done, fail, last = state["done"], state["fail"], state["last"]
     if done and code == 0:
-        return {"ok": True, "crf": done["crf"], "quality": {"metric": "VMAF", "mean": round(done.get("vmaf") or 0, 2), "bar": cfg["vmaf"]},
+        return {"ok": True, "crf": done["crf"], "attempts": state["attempts"], "test_seconds": secs,
+                "quality": {"metric": "VMAF", "mean": round(done.get("vmaf") or 0, 2), "bar": cfg["vmaf"],
+                            "encoder": cfg.get("encoder", "libsvtav1")},
                 "new_size": int(done["predicted_encode_size"]), "seconds": done.get("predicted_encode_seconds"),
                 "percent": done.get("predicted_encode_percent")}
     if fail:
         best = f" (best try: VMAF {last['vmaf']:.1f} at {last['predicted_encode_percent']:.0f} % of the size)" if last and last.get("vmaf") else ""
-        return {"ok": False, "note": f"ab-av1 found no setting with VMAF ≥ {cfg['vmaf']:g} and at least {cfg['min_saving_pct']} % smaller{best}",
+        return {"ok": False, "attempts": state["attempts"], "test_seconds": secs,
+                "note": f"ab-av1 found no setting with VMAF ≥ {cfg['vmaf']:g} and at least {cfg['min_saving_pct']} % smaller{best}",
                 "quality": {"metric": "VMAF", "mean": round(last.get("vmaf") or 0, 2), "bar": cfg["vmaf"]} if last else None}
     tail = [l for l in out.splitlines() if l.strip()][-3:]
-    return {"ok": False, "note": "ab-av1 failed: " + " / ".join(tail)[-300:]}
-
+    return {"ok": False, "attempts": state["attempts"], "note": "ab-av1 failed: " + " / ".join(tail)[-300:]}
 
 def _fps(v: dict) -> float:
     try:
@@ -251,9 +426,11 @@ async def _propose(f: dict, res: dict):
     await inbox.put_finding(f["item_id"], {
         "code": "size:shrink", "group": "size", "severity": "info",
         "label": f"Can be {gb(saved)} smaller ({gb(f['size'])} → about {gb(res['new_size'])})",
-        "detail": f"{Path(f['plex_path']).name}: ab-av1 found CRF {res['crf']:g} keeps VMAF {q['mean']} (minimum {q['bar']:g}) on its "
+        "detail": f"{Path(f['plex_path']).name}: ab-av1 found CRF {res['crf']:g} keeps VMAF {q['mean']} (minimum {q['bar']:g}, "
+                  f"{ENCODERS.get(q.get('encoder'), 'CPU')}) on its "
                   f"samples. Only the picture is re-encoded; audio, subtitles and fonts are copied as they are.",
-        "actions": [{"label": "Shrink tonight", "post": f"/shrink/{f['id']}/approve"},
+        "actions": [{"label": "Compare and figures", "to": f"/item/{f['item_id']}?tab=av1"},
+                    {"label": "Shrink tonight", "post": f"/shrink/{f['id']}/approve"},
                     {"label": "Shrink now", "post": f"/shrink/{f['id']}/now"},
                     {"label": "Not this one", "post": f"/items/{f['item_id']}/shrink", "body": {"mode": "off"}}]})
 
@@ -271,7 +448,19 @@ def _window_left(cfg_curate: dict) -> float:
     return (end - now).total_seconds()
 
 
-async def encode(f: dict, job=None) -> str:
+def _snapshot(size: int, probe: dict) -> dict:
+    """Size, picture and bitrate of a file, for the before/after figures."""
+    v = next((x for x in probe.get("streams", []) if x.get("codec_type") == "video"), {}) or {}
+    dur = float((probe.get("format") or {}).get("duration") or 0)
+    audio = sum(int(x.get("bit_rate") or (x.get("tags") or {}).get("BPS") or 0) for x in probe.get("streams", [])
+                if x.get("codec_type") == "audio")
+    total = size * 8 / dur if dur else 0
+    return {"size": size, "codec": v.get("codec_name"), "width": v.get("width"), "height": v.get("height"),
+            "pix_fmt": v.get("pix_fmt"), "duration": dur, "bitrate": int(total), "video_bitrate": int(max(total - audio, 0)),
+            "gb_per_hour": round(size / 1e9 / (dur / 3600), 2) if dur else None}
+
+
+async def encode(f: dict, job=None, prog=None) -> str:
     """The whole file, put in place only after checks. Returns a short result."""
     from . import locks, scanner
     cfg = await settings()
@@ -286,23 +475,37 @@ async def encode(f: dict, job=None) -> str:
     v = json.loads(f["video"] or "{}")
     state = await db.fetchone("SELECT * FROM shrink_state WHERE file_id=?", (f["id"],))
     crf = (state or {}).get("crf")
-    if _hdr_kind(v) not in (None, "hdr10"):
-        raise ValueError("Dolby Vision, HDR10+ and HLG files aren't shrunk")
+    if not _hdr_ok(v, cfg):
+        raise ValueError("Dolby Vision, HDR10+, HLG (and HDR10 on the GPU) aren't shrunk")
     ok, why = await ready()
     if not ok:
         raise RuntimeError(why)
     if not crf:
         raise ValueError("Test it first")
+    tested_with = (json.loads(state["quality"] or "{}") or {}).get("encoder", "libsvtav1") if state else "libsvtav1"
+    if tested_with != cfg.get("encoder", "libsvtav1"):
+        raise ValueError(f"Tested with {ENCODERS.get(tested_with, tested_with)}, but the encoder is now "
+                         f"{ENCODERS.get(cfg.get('encoder'), cfg.get('encoder'))}: test it again")
     tmp = path.with_name(f".{path.stem}.curatarr-av1.mkv")
-    await _save(f, "encoding", crf=crf, old_size=st.st_size)
-    if job:
-        await job.message(f"{path.name}: ab-av1 encodes the picture to AV1 (CRF {crf:g})")
+    enc = ENCODERS.get(cfg.get("encoder"), "CPU")
+    started_at, t0 = _now(), time.monotonic()
+    await _save(f, "encoding", crf=crf, old_size=st.st_size, encoder=cfg.get("encoder"), started_at=started_at)
+    prog = prog or Progress(job, name=path.name)
+    await prog(0, f"encoding the picture to AV1 at CRF {crf:g} ({enc})", step=True)
+
+    async def line(l: str):
+        m = re.search(r"(\d+)%, ([\d.]+) fps, eta (.+)$", l)
+        if m:
+            await prog(int(m.group(1)) / 100 * 0.94, f"encoding: {m.group(1)} % · {m.group(2)} fps · about {m.group(3)} left ({enc})")
+
     # Same encoder settings ab-av1 used for the samples; attachments (fonts) copied along with audio and subtitles.
-    code, err = await _run([ab_av1(), "encode", "-i", str(path), "-o", str(tmp), "--crf", str(crf), "--preset", str(int(cfg["preset"])),
-                            "--pix-format", "yuv420p10le", "--enc", "c:t=copy"])
+    code, err = await _run_live([ab_av1(), "encode", "-i", str(path), "-o", str(tmp), "--crf", str(crf), *_enc_args(cfg),
+                                 "--enc", "c:t=copy"], line)
+    enc_secs = time.monotonic() - t0
     try:
         if code != 0:
             raise RuntimeError("ab-av1: " + (err.strip()[-300:] or "encode failed"))
+        await prog(0.95, "checking the new file: length, streams, size", step=True)
         a = await scanner.ffprobe(str(path))
         b = await scanner.ffprobe(str(tmp))
         da, db_ = float(a["format"]["duration"]), float(b["format"]["duration"])
@@ -315,14 +518,17 @@ async def encode(f: dict, job=None) -> str:
             raise RuntimeError(f"hardly smaller ({new / 1e9:.1f} GB of {st.st_size / 1e9:.1f} GB)")
         if os.stat(path).st_mtime != st.st_mtime:
             raise RuntimeError("the original changed while encoding")
+        await prog(0.97, "putting the new file in place; the original is kept beside it", step=True)
         orig = path.with_name(path.name + ".curatarr-orig")
         os.replace(path, orig)
         os.replace(tmp, path)
     except Exception as exc:
         tmp.unlink(missing_ok=True)
-        await _save(f, "failed", note=str(exc)[:300])
+        await _save(f, "failed", note=str(exc)[:300], encode_seconds=enc_secs)
         raise
-    await _save(f, "done", old_size=st.st_size, new_size=new, orig_path=str(orig), note=None)
+    await _save(f, "done", old_size=st.st_size, new_size=new, orig_path=str(orig), note=None, encode_seconds=enc_secs,
+                done_at=_now(), before=json.dumps(_snapshot(st.st_size, a)), after=json.dumps(_snapshot(new, b)))
+    await prog(0.98, "telling Radarr/Sonarr and Plex", step=True)
     from . import inbox
     await inbox.drop_finding(f["item_id"], "size:shrink")
     row = await db.fetchone("SELECT * FROM media_file WHERE id=?", (f["id"],))
@@ -379,6 +585,18 @@ async def purge_originals(cfg: dict) -> int:
 
 
 async def run(job, cfg_curate: dict) -> str | None:
+    """Night work, taking its turn with any AV1 job started by hand."""
+    if job:
+        await _turn(job)
+    else:
+        await _busy.acquire()
+    try:
+        return await _night(job, cfg_curate)
+    finally:
+        _busy.release()
+
+
+async def _night(job, cfg_curate: dict) -> str | None:
     """Night work: delete expired originals, test candidates, encode what's approved while time is left."""
     import tempfile
     cfg = await settings()
@@ -410,15 +628,17 @@ async def run(job, cfg_curate: dict) -> str | None:
             if job:
                 await job.checkpoint()
                 await job.message(f"{Path(f['plex_path']).name}: ab-av1 searches the best CRF on samples")
-            res = await test(f, cfg, Path(td), job)
+            res = await test(f, cfg, Path(td), job, Progress(job, name=Path(f["plex_path"]).name))
             tested += 1
             if not res["ok"] or (f["size"] or 1) - res["new_size"] < (f["size"] or 0) * cfg["min_saving_pct"] / 100:
                 note = res.get("note") or f"would save less than {cfg['min_saving_pct']} %"
                 await _save(f, "unsuitable", note=note, crf=res.get("crf"), quality=json.dumps(res.get("quality")))
                 continue
+            await make_clip(f, res["crf"], cfg)
             status = "approved" if cfg["auto"] else "tested"
             await _save(f, status, crf=res["crf"], quality=json.dumps(res["quality"]), old_size=f["size"], new_size=res["new_size"],
-                        fps=res.get("seconds"))
+                        fps=res.get("seconds"), attempts=json.dumps(res.get("attempts") or []), test_seconds=res.get("test_seconds"),
+                        encoder=cfg.get("encoder"))
             if status == "tested":
                 await _propose(f, res)
                 proposed += 1
@@ -433,7 +653,7 @@ async def run(job, cfg_curate: dict) -> str | None:
         if job:
             await job.checkpoint()
         try:
-            await encode(f, job)
+            await encode(f, job, Progress(job, name=Path(f["plex_path"]).name))
             encoded += 1
         except Exception as exc:  # the original is untouched; noted on the title
             await events.log("ffmpeg", f"{Path(f['plex_path']).name}: shrinking failed, the original is untouched: {exc}",
@@ -477,65 +697,165 @@ async def overview() -> dict:
             "saved": (done.get("old") or 0) - (done.get("new") or 0)}
 
 
+def clips(file_id: int) -> list[dict]:
+    d = clip_dir(file_id)
+    out = []
+    for i in range(3):
+        meta = d / f"part{i}.json"
+        if meta.exists() and (d / f"orig{i}.mp4").exists() and (d / f"av1{i}.mp4").exists():
+            out.append({"part": i, **json.loads(meta.read_text())})
+    if not out and (d / "orig.mp4").exists() and (d / "av1.mp4").exists():      # clips from 0.33
+        out.append({"part": -1, "at": None, "orig": (d / "orig.mp4").stat().st_size, "av1": (d / "av1.mp4").stat().st_size})
+    return out
+
+
 async def for_item(item_id: int) -> dict:
+    """Everything the AV1 page shows for a movie, a series (all seasons) or an episode."""
+    from . import checks, locks
+    cfg = await settings()
     pref = await _prefs()
+    locked = await locks.locked_set()
     it = await db.fetchone("SELECT * FROM item WHERE id=?", (item_id,))
-    files = await db.fetchall("SELECT s.*, mf.plex_path FROM shrink_state s JOIN media_file mf ON mf.id=s.file_id "
-                              "WHERE s.item_id=? OR s.item_id IN (SELECT id FROM item WHERE parent_id=?)", (item_id, item_id))
-    return {"mode": pref.get((item_id, -1)), "general": (await settings())["enabled"],
-            "seasons": sorted({s for (i, s) in pref if i == item_id and s >= 0}),
-            "season_modes": {s: m for (i, s), m in pref.items() if i == item_id and s >= 0},
-            "kind": it and it["kind"],
-            "files": [{"file_id": r["file_id"], "name": Path(r["plex_path"]).name, "status": r["status"], "note": r["note"],
-                       "old_size": r["old_size"], "new_size": r["new_size"], "quality": json.loads(r["quality"] or "null"),
-                       "can_undo": bool(r["orig_path"])} for r in files]}
+    if not it:
+        raise LookupError("No such title")
+    rows = await db.fetchall("SELECT mf.*, i.kind, i.parent_id, i.season, i.episode, i.title AS ep_title, i.id AS iid "
+                             "FROM media_file mf JOIN item i ON i.id=mf.item_id WHERE (i.id=? OR i.parent_id=?) "
+                             "ORDER BY i.season, i.episode, mf.id", (item_id, item_id))
+    states = {r["file_id"]: r for r in await db.fetchall(
+        f"SELECT * FROM shrink_state WHERE file_id IN ({','.join('?' * len(rows)) or 'NULL'})", [r["id"] for r in rows])}
+    files, totals = [], {"files": 0, "size": 0, "tested": 0, "estimate_saving": 0, "done": 0, "saved": 0, "eligible": 0}
+    for f in rows:
+        v = json.loads(f["video"] or "{}")
+        audio = json.loads(f["audio"] or "[]")
+        bpp = checks.bits_per_pixel(f, v, audio) if v else None
+        dur = float(f["duration"] or 0)
+        mode = _mode(pref, {"id": f["iid"], "kind": f["kind"], "parent_id": f["parent_id"], "season": f["season"]})
+        why = ("not read yet" if f["probe_status"] != "ok" else
+               "locked as final" if f["iid"] in locked and not cfg["include_locked"] else
+               "still shared with a torrent" if (f.get("nlink") or 1) > 1 else
+               "not an .mkv" if not (f.get("local_path") or "").lower().endswith(".mkv") else
+               "already AV1" if v.get("codec") in MODERN else
+               "Dolby Vision, HDR10+, HLG – or HDR10 on the GPU" if not _hdr_ok(v, cfg) else
+               "switched off for this title" if mode == "off" else None)
+        st = states.get(f["id"]) or {}
+        stale = bool(st) and st.get("status") not in ("done", "undone") and st.get("version") != _version(f)
+        entry = {
+            "file_id": f["id"], "item_id": f["iid"], "name": Path(f["plex_path"]).name, "season": f["season"], "episode": f["episode"],
+            "episode_title": f["ep_title"] if f["kind"] == "episode" else None,
+            "size": f["size"], "duration": dur, "codec": v.get("codec"), "width": v.get("width"), "height": v.get("height"),
+            "bits": v.get("bits"), "hdr": _hdr_kind(v), "bpp": round(bpp, 3) if bpp else None,
+            "gb_per_hour": round((f["size"] or 0) / 1e9 / (dur / 3600), 2) if dur else None,
+            "video_bitrate": int(bpp * (v.get("width") or 0) * (v.get("height") or 0) * _fps(v)) if bpp else None,
+            "why_not": why, "status": None if stale else st.get("status"), "note": st.get("note"),
+            "crf": st.get("crf"), "quality": json.loads(st.get("quality") or "null"), "estimate": st.get("new_size"),
+            "predicted_seconds": st.get("fps"), "attempts": json.loads(st.get("attempts") or "[]"),
+            "test_seconds": st.get("test_seconds"), "encode_seconds": st.get("encode_seconds"), "encoder": st.get("encoder"),
+            "before": json.loads(st.get("before") or "null"), "after": json.loads(st.get("after") or "null"),
+            "done_at": st.get("done_at"), "can_undo": bool(st.get("orig_path")) and Path(st["orig_path"]).exists(),
+            "clips": clips(f["id"]),
+        }
+        files.append(entry)
+        totals["files"] += 1
+        totals["size"] += f["size"] or 0
+        totals["eligible"] += 0 if why else 1
+        if entry["status"] in ("tested", "approved") and entry["estimate"]:
+            totals["tested"] += 1
+            totals["estimate_saving"] += (f["size"] or 0) - entry["estimate"]
+        if entry["status"] == "done" and entry["before"] and entry["after"]:
+            totals["done"] += 1
+            totals["saved"] += entry["before"]["size"] - entry["after"]["size"]
+    seasons = sorted({f["season"] for f in files if f["season"] is not None})
+    return {"kind": it["kind"], "title": it["title"], "files": files, "totals": totals, "seasons": seasons,
+            "mode": pref.get((item_id, -1)), "season_modes": {s: m for (i, s), m in pref.items() if i == item_id and s >= 0},
+            "general": cfg["enabled"], "settings": {k: cfg[k] for k in ("encoder", "vmaf", "min_saving_pct", "preset", "keep_days")},
+            "encoders": ENCODERS}
 
 
-async def test_now(job, item_id: int) -> str:
-    """"Test now": ab-av1 crf-search on the title's files (all episodes of a series), outside the night window."""
+_gpu_cache: dict = {}
+_busy = asyncio.Lock()          # one AV1 test or encode at a time; others wait their turn
+
+
+async def _turn(job):
+    if _busy.locked():
+        await job.set_progress(0, "waiting for another AV1 job to finish", step=True)
+    await _busy.acquire()
+
+
+async def gpu_status(fresh: bool = False) -> dict:
+    """The GPU check, remembered for ten minutes."""
+    if fresh or not _gpu_cache or time.monotonic() - _gpu_cache.get("at", 0) > 600:
+        _gpu_cache.update(await gpu_check(), at=time.monotonic())
+    return {k: v for k, v in _gpu_cache.items() if k != "at"}
+
+
+async def test_now(job, item_id: int, season: int | None = None, file_ids: list[int] | None = None) -> str:
+    """"Test": ab-av1 crf-search on the title's files (a series' episodes, or one season's), outside the
+    night window, plus comparison clips. Nothing in the library is changed."""
     import tempfile
     from . import locks
     ok, why = await ready()
     if not ok:
         raise RuntimeError(why)
+    await _turn(job)
+    try:
+        return await _test_now(job, item_id, season, file_ids)
+    finally:
+        _busy.release()
+
+
+async def _test_now(job, item_id: int, season, file_ids) -> str:
+    import tempfile
+    from . import locks
     cfg = await settings()
     rows = await db.fetchall("SELECT mf.* FROM media_file mf JOIN item i ON i.id=mf.item_id WHERE (i.id=? OR i.parent_id=?) "
-                             "AND mf.probe_status='ok' ORDER BY i.season, i.episode", (item_id, item_id))
+                             "AND mf.probe_status='ok'" + (" AND i.season=?" if season is not None else "") + " ORDER BY i.season, i.episode",
+                             (item_id, item_id, season) if season is not None else (item_id, item_id))
+    if file_ids:
+        rows = [r for r in rows if r["id"] in file_ids]
     await job.set_total(len(rows))
-    out = {"proposed": 0, "not worth it": 0, "skipped": 0}
+    out = {"proposed": 0, "not worth it": 0, "skipped": 0, "failed": 0}
     with tempfile.TemporaryDirectory(prefix="curatarr-shrink-") as td:
-        for f in rows:
+        for i, f in enumerate(rows):
             await job.checkpoint()
             name = Path(f["plex_path"]).name
+            prog = Progress(job, i, len(rows), name if len(rows) > 1 else "")
             v = json.loads(f["video"] or "{}")
             reason = ("locked as final" if await locks.is_locked(f["item_id"]) and not cfg["include_locked"] else
                       "still shared with a torrent" if (f.get("nlink") or 1) > 1 else
                       "not an .mkv" if not (f.get("local_path") or "").lower().endswith(".mkv") else
                       "already AV1" if v.get("codec") in MODERN else
-                      "Dolby Vision, HDR10+ or HLG" if _hdr_kind(v) not in (None, "hdr10") else None)
+                      "Dolby Vision, HDR10+, HLG, or HDR10 on the GPU" if not _hdr_ok(v, cfg) else None)
             if reason:
                 out["skipped"] += 1
+                await _save(f, "skipped", note=reason)
                 await job.log("curatarr", f"{name}: skipped, {reason}", item_id=f["item_id"])
-                await job.advance(message=name)
+                await job.advance(message=f"{name}: skipped ({reason})")
                 continue
-            await job.message(f"{name}: ab-av1 searches the best CRF on samples")
-            res = await test(f, cfg, Path(td), job)
+            sub = Progress(job, i, len(rows), name if len(rows) > 1 else "")
+            sub_test = lambda fr, text, step=False: sub(fr * 0.8, text, step)   # the search: 80 % of this file's bar
+            res = await test(f, cfg, Path(td), job, sub_test)
+            common = {"attempts": json.dumps(res.get("attempts") or []), "test_seconds": res.get("test_seconds"),
+                      "encoder": cfg.get("encoder")}
             if res["ok"] and (f["size"] or 1) - res["new_size"] >= (f["size"] or 0) * cfg["min_saving_pct"] / 100:
+                await make_clip(f, res["crf"], cfg, lambda fr, text, step=False: sub(0.8 + fr * 0.2, text, step))
                 await _save(f, "tested", crf=res["crf"], quality=json.dumps(res["quality"]), old_size=f["size"],
-                            new_size=res["new_size"], fps=res.get("seconds"), note=None)
+                            new_size=res["new_size"], fps=res.get("seconds"), note=None, **common)
                 await _propose(f, res)
                 out["proposed"] += 1
                 await job.log("ab-av1", f"{name}: CRF {res['crf']:g}, VMAF {res['quality']['mean']}, "
                               f"{f['size'] / 1e9:.1f} → about {res['new_size'] / 1e9:.1f} GB", level="success", item_id=f["item_id"])
             else:
-                await _save(f, "unsuitable", note=res.get("note") or "would save too little", quality=json.dumps(res.get("quality")))
-                out["not worth it"] += 1
-                await job.log("ab-av1", f"{name}: {res.get('note')}", item_id=f["item_id"])
-            await job.advance(message=name)
+                failed = (res.get("note") or "").startswith("ab-av1 failed")
+                await _save(f, "failed" if failed else "unsuitable", note=res.get("note") or "would save too little",
+                            quality=json.dumps(res.get("quality")), **common)
+                out["failed" if failed else "not worth it"] += 1
+                await job.log("ab-av1", f"{name}: {res.get('note')}", level="error" if failed else "info", item_id=f["item_id"])
+            await job.advance(message=f"{name}: tested")
     return "Test: " + ", ".join(f"{n} {k}" for k, n in out.items() if n)
 
 
 async def shrink_now(job, file_id: int) -> str:
+    await job.set_total(1)
     """"Shrink now": the tested file encoded right away, outside the night window."""
     f = await db.fetchone("SELECT * FROM media_file WHERE id=?", (file_id,))
     st = await db.fetchone("SELECT * FROM shrink_state WHERE file_id=?", (file_id,))
@@ -543,4 +863,8 @@ async def shrink_now(job, file_id: int) -> str:
         raise LookupError("Test it first")
     if _version(f) != st["version"]:
         raise ValueError("The file changed since the test; test it again")
-    return await encode(f, job)
+    await _turn(job)
+    try:
+        return await encode(f, job, Progress(job, name=Path(f["plex_path"]).name))
+    finally:
+        _busy.release()
