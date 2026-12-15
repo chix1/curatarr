@@ -67,6 +67,11 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
   detail pages, live activity log
 - [x] **2. Metadata**: edit fields and fill gaps from Radarr/Sonarr, written back to Plex with field locks;
   Fix match from the detail page and from Unmatched; "Missing metadata" filter
+- [x] **Logs**: what Curatarr does, which program it asks (Plex, Radarr, Sonarr, Bazarr, Muxarr, ffmpeg, ffprobe,
+  ffsubsync, mkvpropedit, subcleaner…), in which job and how long each step, tool run and request takes; Python's own
+  warnings and errors with stack traces. Filters for warnings, errors, debug, program and job, a per-job "where the
+  time went", search, live view and download. Kept in /config/logs.db for a number of days you set; saved keys and
+  tokens are masked
 - [x] **Jobs** can be paused, resumed and stopped; **Automations** run any job on an interval, daily or weekly;
   a **Calendar** shows planned runs and past jobs, with details, run now and edit
 - [x] **Fixes**: write missing colour info into MKV files with mkvpropedit, verify it reads back (undo otherwise),

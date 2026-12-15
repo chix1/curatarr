@@ -19,6 +19,8 @@ STATIC = Path(os.environ.get("CURATARR_STATIC", Path(__file__).resolve().parents
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await db.connect()
+    from . import logs
+    logs.install()
     from . import automations
     await automations.setup()
     await events.log("curatarr", f"Curatarr {__version__} started")

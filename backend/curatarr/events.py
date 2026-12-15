@@ -42,6 +42,9 @@ async def _redact(text: str | None) -> str | None:
 
 async def log(source: str, message: str, *, level="info", item_id=None, job_id=None, detail=None):
     message = await _redact(message)
+    from . import logs
+    logs.write("info" if level == "success" else level, source, message, item_id=item_id, detail=detail,
+               job=(job_id, None) if job_id and not logs.current_job.get() else None)
     detail_json = await _redact(json.dumps(detail)) if detail is not None else None
     if detail is not None:
         detail = json.loads(detail_json)

@@ -4,6 +4,7 @@ A job pauses or stops at its next checkpoint (between files or items), so a file
 being written is always finished cleanly first.
 """
 import asyncio
+import traceback
 import time
 
 from . import db, events
@@ -27,6 +28,8 @@ class Job:
         self._resume = asyncio.Event()
         self._resume.set()
         self.stop_requested = False
+        self.title = None
+        self._step = None            # (text, started) of the current step, for the log
 
     async def _push(self, force=False):
         now = time.monotonic()
@@ -55,6 +58,8 @@ class Job:
         await self._push(force=True)
 
     async def advance(self, n=1, message=None):
+        if message:
+            self._log_step(message)
         self.done += n
         progress = (self.done / self.total) if self.total else 0
         await db.execute("UPDATE job SET done=?, progress=?, message=coalesce(?, message) WHERE id=?",
@@ -62,7 +67,17 @@ class Job:
         await self._push()
         await self.checkpoint()
 
+    def _log_step(self, text):
+        """Each progress message starts a step; the log gets how long the previous one took."""
+        from . import logs
+        now = time.monotonic()
+        if self._step:
+            ms = int((now - self._step[1]) * 1000)
+            logs.write("debug" if ms < 2000 else "info", "job", f"Step: {self._step[0]}", duration_ms=ms)
+        self._step = (text, now)
+
     async def message(self, text):
+        self._log_step(text)
         await db.execute("UPDATE job SET message=? WHERE id=?", (text, self.id))
         await self._push(force=True)
 
@@ -82,11 +97,16 @@ async def start(kind: str, title: str, fn, *, item_id=None, exclusive=True, auto
                               "VALUES (?,?, 'running', ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
                               (kind, title, item_id, automation_id))
     job = Job(job_id, kind)
+    job.title = title
     _jobs[job_id] = job
     if exclusive:
         _running_kinds[kind] = job_id
 
     async def runner():
+        from . import logs
+        logs.current_job.set((job_id, title))
+        started = time.monotonic()
+        logs.write("info", "job", f"Job started: {title}" + (f" (automation {automation_id})" if automation_id else ""), item_id=item_id)
         status, msg = "done", None
         try:
             result = await fn(job)
@@ -96,12 +116,18 @@ async def start(kind: str, title: str, fn, *, item_id=None, exclusive=True, auto
             await events.log("curatarr", f"{title} stopped", level="warning", job_id=job_id)
         except Exception as exc:  # noqa: BLE001 - surfaced to the user, not swallowed
             status, msg = "failed", f"{type(exc).__name__}: {exc}"
+            logs.write("error", "job", f"{title} failed: {exc}", detail={"traceback": traceback.format_exc()[-8000:]})
             await events.log("curatarr", f"{title} failed: {exc}", level="error", job_id=job_id)
         finally:
             _tasks.pop(job_id, None)
             _jobs.pop(job_id, None)
             if _running_kinds.get(kind) == job_id:
                 _running_kinds.pop(kind, None)
+        job._log_step(None)
+        ms = int((time.monotonic() - started) * 1000)
+        logs.write("error" if status == "failed" else "warning" if status == "cancelled" else "info", "job",
+                   f"Job {status}: {title}" + (f" – {msg}" if msg else ""), duration_ms=ms, item_id=item_id,
+                   detail={"done": job.done, "total": job.total})
         await db.execute(
             "UPDATE job SET status=?, message=coalesce(?, message), progress=CASE WHEN ?='done' THEN 1 ELSE progress END, "
             "finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (status, msg, status, job_id))

@@ -194,6 +194,8 @@ async def put_settings(body: dict = Body()):
                      if m.get("from", "").strip() and m.get("to", "").strip()]
         if key == "plex_excluded_sections":
             value = sorted({str(v) for v in value})
+        if key == "log_retention_days":
+            value = max(1, min(365, int(value)))
         if key == "subtitle_languages":
             value = [v.strip().lower() for v in value if v.strip()]
         await db.set_setting(key, value)
@@ -608,6 +610,36 @@ async def webhook(kind: str, body: dict = Body()):
                 "SELECT id FROM item WHERE parent_id=? AND kind='episode' AND season=? AND episode=?", (item["id"], s, e))]
         await damaged.imported(ids)
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- logs
+
+@router.get("/logs")
+async def logs_read(level: str | None = None, source: str | None = None, job: int | None = None, q: str | None = None,
+                    before: int | None = None, after: int | None = None, limit: int = 300):
+    from . import logs
+    return await logs.read(level, source, job, q, before, after, limit)
+
+
+@router.get("/logs/facets")
+async def logs_facets():
+    from . import logs
+    return {**await logs.facets(), "retention_days": await db.get_setting("log_retention_days") or 14}
+
+
+@router.get("/logs/job/{job_id}")
+async def logs_job(job_id: int):
+    from . import logs
+    return await logs.job_summary(job_id)
+
+
+@router.get("/logs/download")
+async def logs_download(level: str | None = None, source: str | None = None, job: int | None = None, q: str | None = None):
+    from fastapi.responses import PlainTextResponse
+    from . import logs
+    name = f"curatarr-log{'-job' + str(job) if job else ''}.txt"
+    return PlainTextResponse(await logs.text(level or "debug", source, job, q),
+                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 # ---------------------------------------------------------------- damaged files

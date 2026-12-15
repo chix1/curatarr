@@ -31,7 +31,8 @@ export default function ActivityPage() {
             ))}
           </div>
         </div>
-        <p className="mt-1 text-sm text-zinc-500">Every request Curatarr makes to Plex, Radarr, Sonarr and the other programs, as it happens.</p>
+        <p className="mt-1 text-sm text-zinc-500">Every request Curatarr makes to Plex, Radarr, Sonarr and the other programs, as it happens.
+          {' '}<Link to={jobFilter ? `/logs?job=${jobFilter}&level=debug` : '/logs'} className="text-amber-400/80 hover:text-amber-300">Full log with timings →</Link></p>
         {jobFilter && (
           <p className="mt-2 text-sm text-amber-300">Showing one job: {(jobs.data ?? []).find((j) => j.id === jobFilter)?.title ?? `#${jobFilter}`} · <Link to="/activity" className="underline">show everything</Link></p>
         )}

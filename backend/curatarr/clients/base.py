@@ -42,11 +42,19 @@ class ServiceClient:
                 resp = await client.request(method, url, params=self.params(params), json=json, data=data,
                                             headers=self.headers())
         except httpx.HTTPError as exc:
+            from .. import logs
+            logs.write("error", self.kind, f"{method} {path}: could not reach {self.name}: {exc}",
+                       duration_ms=int((time.monotonic() - started) * 1000))
             await events.log(self.kind, f"{describe or method + ' ' + path} – could not reach {self.name}: {exc}",
                              level="error", item_id=item_id, job_id=job_id)
             raise ServiceError(f"Could not reach {self.name}: {exc}") from exc
         ms = int((time.monotonic() - started) * 1000)
         ok = resp.status_code < 400
+        from .. import logs
+        logs.write("debug" if ok and ms < 3000 else "info" if ok else "warning", self.kind,
+                   f"{method} {path} → {resp.status_code} in {logs._dur(ms)}", duration_ms=ms, item_id=item_id,
+                   detail={"params": {k: v for k, v in (params or {}).items() if "token" not in k.lower() and "key" not in k.lower()}}
+                   if params else None)
         if log or not ok:
             await events.log(
                 self.kind,
