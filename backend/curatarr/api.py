@@ -194,6 +194,11 @@ async def put_settings(body: dict = Body()):
                      if m.get("from", "").strip() and m.get("to", "").strip()]
         if key == "plex_excluded_sections":
             value = sorted({str(v) for v in value})
+        if key == "curate":
+            import re as _re
+            for k in ("window_start", "window_end"):
+                if k in value and not _re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(value[k])):
+                    raise HTTPException(422, f"{k} must be HH:MM")
         if key == "log_retention_days":
             value = max(1, min(365, int(value)))
         if key == "subtitle_languages":
@@ -610,6 +615,58 @@ async def webhook(kind: str, body: dict = Body()):
                 "SELECT id FROM item WHERE parent_id=? AND kind='episode' AND season=? AND episode=?", (item["id"], s, e))]
         await damaged.imported(ids)
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- curate
+
+CURATE_REPLACES = ["subtitles_autofix", "subtitles_embedded_strip", "subtitles_cleanup", "fix_color", "hdr_details",
+                   "muxarr_queue", "subtitles"]
+
+
+@router.get("/curate")
+async def curate_overview():
+    from . import curate
+    ov = await curate.overview()
+    autos = {r["job_type"]: r for r in await db.fetchall("SELECT job_type, enabled, name FROM automation")}
+    ov["automation"] = {"enabled": bool((autos.get("curate") or {}).get("enabled")),
+                        "replaced_still_on": [autos[j]["name"] for j in CURATE_REPLACES if j in autos and autos[j]["enabled"]]}
+    return ov
+
+
+@router.post("/curate/run")
+async def curate_run(body: dict | None = Body(None)):
+    from . import curate
+    only = (body or {}).get("item_ids")
+    title = f"Curate {len(only)} title{'s' if len(only) != 1 else ''}" if only else "Curate"
+    return {"job_id": await jobs.start("curate", title, lambda job: curate.run(job, only), exclusive=not only)}
+
+
+@router.post("/curate/takeover")
+async def curate_takeover(body: dict | None = Body(None)):
+    """Turn Curate on and the separate automations it does the work of off (or back, with undo)."""
+    undo = bool((body or {}).get("undo"))
+    for jt in CURATE_REPLACES:
+        await db.execute("UPDATE automation SET enabled=? WHERE job_type=?", (1 if undo else 0, jt))
+    await db.execute("UPDATE automation SET enabled=? WHERE job_type='curate'", (0 if undo else 1,))
+    cfg = await db.get_setting("curate") or {}
+    await db.set_setting("curate", {**cfg, "enabled": not undo})
+    await events.log("curatarr", "Curate is off; the separate automations are back on" if undo else
+                     "Curate is on and does the work of the separate subtitle, colour, HDR and Muxarr automations, which are now off",
+                     level="success")
+    return {"ok": True}
+
+
+@router.post("/curate/items/{item_id}/retry")
+async def curate_retry(item_id: int):
+    from . import curate
+    await curate.retry(item_id)
+    return {"job_id": await jobs.start("curate", "Curate 1 title", lambda job: curate.run(job, [item_id]), exclusive=False)}
+
+
+@router.get("/items/{item_id}/curate")
+async def item_curate(item_id: int):
+    from . import curate
+    return await curate.state(item_id)
 
 
 # ---------------------------------------------------------------- logs

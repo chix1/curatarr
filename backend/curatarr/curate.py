@@ -1,0 +1,428 @@
+"""Curate: one flow per title instead of a dozen separate automations.
+
+Each movie or episode goes through the same stages, in order. A stage either finishes, waits for
+something (another program, a hard link, the night window), or hands the title to you with one
+clear reason ("Needs you"). The next run picks up where it stopped. When the file changes (a new
+release, Muxarr rewrote it) the stages it affects start again.
+
+  1 identify   linked to Radarr/Sonarr; a wrong Plex match is matched by id (sure hits only)
+  2 inspect    the file is read; 10-bit/HDR files get the HDR details (ffprobe, dovi_tool,
+               hdr10plus_tool); a file Muxarr found damaged goes to replacement or to you
+  3 subtitles  Swedish and English: a missing one is searched in Bazarr; the one that stays is
+               cleaned and synced by the evidence rules (Clean & sync); doubts go to you
+  4 tracks     Muxarr removes the languages you don't keep (one rewrite, in the night window);
+               leftover subtitle files are removed; embedded tracks replaced by approved
+               external ones go in the same night
+  5 picture    colour info in the header (in place), or a lossless remux where the stream
+               overrides it (night window); audio tracks with no language are listed for you
+  6 verify     the file is read again and Plex is told to analyze and refresh it
+
+Light stages run whenever Curate runs; stages that rewrite a file only inside the night window you
+set, one file at a time, at the lowest priority, and never on a file still hard-linked to a torrent.
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import db, events, jobs
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS curate_state (
+    item_id     INTEGER NOT NULL,
+    stage       TEXT NOT NULL,
+    status      TEXT NOT NULL,          -- done | waiting | needs_you | later | failed
+    note        TEXT,
+    version     TEXT,                   -- the files' size and time when the stage was last decided
+    updated_at  TEXT,
+    PRIMARY KEY (item_id, stage)
+);
+CREATE INDEX IF NOT EXISTS curate_state_status ON curate_state(status);
+"""
+
+STAGES = ["identify", "inspect", "subtitles", "tracks", "picture", "verify"]
+LABELS = {"identify": "Identify", "inspect": "Inspect", "subtitles": "Subtitles", "tracks": "Tracks",
+          "picture": "Picture", "verify": "Verify"}
+DEFAULTS = {"enabled": False, "window_start": "01:00", "window_end": "07:00", "batch": 50,
+            "bazarr_search": True, "replace_damaged": False}
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+async def settings() -> dict:
+    s = await db.get_setting("curate") or {}
+    return {**DEFAULTS, **{k: v for k, v in s.items() if k in DEFAULTS}}
+
+
+def in_window(cfg: dict, now: datetime | None = None) -> bool:
+    """Inside the night window, in the server's local time (TZ)."""
+    now = now or datetime.now().astimezone()
+    hm = now.hour * 60 + now.minute
+    a = [int(x) for x in cfg["window_start"].split(":")]
+    b = [int(x) for x in cfg["window_end"].split(":")]
+    start, end = a[0] * 60 + a[1], b[0] * 60 + b[1]
+    return start <= hm < end if start < end else (hm >= start or hm < end)
+
+
+async def _version(item_id: int) -> str:
+    rows = await db.fetchall("SELECT id, size, mtime FROM media_file WHERE item_id=? ORDER BY id", (item_id,))
+    return ";".join(f"{r['id']}:{r['size']}:{int(r['mtime'] or 0)}" for r in rows)
+
+
+async def _set(item_id: int, stage: str, status: str, note: str | None, version: str):
+    await db.execute(
+        "INSERT INTO curate_state (item_id, stage, status, note, version, updated_at) VALUES (?,?,?,?,?,?) "
+        "ON CONFLICT(item_id, stage) DO UPDATE SET status=excluded.status, note=excluded.note, "
+        "version=excluded.version, updated_at=excluded.updated_at", (item_id, stage, status, note, version, _now()))
+
+
+class _Ctx:
+    def __init__(self, job, item: dict, cfg: dict, window: bool):
+        self.job, self.item, self.cfg, self.window = job, item, cfg, window
+        self.id = item["id"]
+        self.name = item["name"]
+
+
+# ---------------------------------------------------------------- stages
+# Each returns (status, note). status: done | waiting | needs_you | later | failed.
+
+async def s_identify(c: _Ctx):
+    item = c.item
+    show = item if item["kind"] == "movie" else await db.fetchone("SELECT * FROM item WHERE id=?", (item["parent_id"],))
+    if show and show.get("arr_id"):
+        return "done", None
+    # Not linked: is it a wrong Plex match of a title Radarr/Sonarr has? Find it by file or folder.
+    from . import metadata, unmatched
+    kind = "movie" if item["kind"] == "movie" else "show"
+    target = show["id"] if show else item["id"]
+    for f in await unmatched.compute(kind):
+        if f["category"] in ("wrong_match", "plex_unmatched") and f.get("plex") and f["plex"]["id"] == target and f.get("arr"):
+            a = f["arr"]
+            try:
+                await metadata.match_to_arr(target, {"tmdb": a["tmdb"], "imdb": a["imdb"], "tvdb": a["tvdb"],
+                                                     "title": a["title"], "year": a["year"]})
+                return "waiting", f"Matched in Plex to {a['title']} by id; linking on the next run"
+            except Exception as e:  # noqa: BLE001
+                return "needs_you", f"Wrong match in Plex and no sure match by id: {e}"
+    return "needs_you", f"Not in {'Radarr' if kind == 'movie' else 'Sonarr'}, so it can't be curated (Unmatched shows why)"
+
+
+async def s_inspect(c: _Ctx):
+    from . import damaged, scanner
+    files = await db.fetchall("SELECT * FROM media_file WHERE item_id=?", (c.id,))
+    if not files:
+        return "needs_you", "No video file"
+    mappings = await db.get_setting("path_mappings")
+    for f in files:
+        if f["probe_status"] != "ok":
+            await scanner.probe_file(f, mappings, force=True, job_id=c.job.id)
+            await db.commit()
+            f = await db.fetchone("SELECT * FROM media_file WHERE id=?", (f["id"],))
+            if f["probe_status"] != "ok":
+                return "needs_you", f"The file can't be read: {f.get('probe_error') or 'unknown error'}"
+        v = json.loads(f["video"] or "{}")
+        if scanner.needs_deep(v) and scanner._needs_reading(v) and f.get("local_path"):
+            await c.job.message(f"{c.name} – reading the HDR details")
+            await scanner.add_deep(v, f["local_path"])
+            await scanner.store(f["id"], local=f["local_path"], size=f["size"], mtime=f["mtime"], container=f["container"],
+                                duration=f["duration"], video=v, audio=json.loads(f["audio"] or "[]"),
+                                subtitles=json.loads(f["subtitles"] or "[]"), sidecars=json.loads(f["sidecars"] or "[]"),
+                                nlink=f.get("nlink"), source=f["source"])
+            await db.commit()
+    hurt = [r for r in (await damaged.overview())["items"] if r["item_id"] == c.id and r["status"] in ("damaged", "failed", "no_release")]
+    if hurt:
+        r = hurt[0]
+        if c.cfg["replace_damaged"] and r["status"] == "damaged":
+            res = await damaged.replace_one(r["file_name"], c.id, c.job)
+            return ("waiting", "Damaged; a replacement is downloading") if res == "grabbed" else \
+                ("needs_you", "Damaged and no replacement found; find a copy (Fixes → Damaged files)")
+        return "needs_you", "Damaged file (Fixes → Damaged files)"
+    if any(r["item_id"] == c.id and r["status"] == "grabbed" for r in (await damaged.overview())["items"]):
+        return "waiting", "Replacement downloading"
+    return "done", None
+
+
+async def s_subtitles(c: _Ctx):
+    from . import bazarr, subauto, subfix, subtitles
+    wanted = await db.get_setting("subtitle_languages") or ["sv", "en"]
+    # The subtitle list as it is on disk now (a file may have come or gone since the last look).
+    mappings = await db.get_setting("path_mappings")
+    for f in await db.fetchall("SELECT * FROM media_file WHERE item_id=?", (c.id,)):
+        await subtitles.inventory_file(f, mappings, force=True, job_id=c.job.id)
+    await db.commit()
+    rows = await subfix._subs_of(c.id)
+    if any(r["status"] == "pending" or r.get("analysed_at") is None for r in rows if r["kind"] == "external"):
+        await subtitles.analyse(_Quiet(c.job), item_id=c.id)
+        rows = await subfix._subs_of(c.id)
+    plan = subfix.plan(rows, wanted)
+    by_id = {r["id"]: r for r in rows}
+    missing, doubtful = [], []
+    for lang in wanted:
+        w = by_id.get((plan["slots"].get(lang) or {}).get("winner"))
+        if not w:
+            missing.append(lang)
+            continue
+        if w["kind"] == "external" and not w.get("approved_at"):
+            done = await db.fetchone("SELECT 1 FROM subfix WHERE subtitle_id=? AND kind='fix' AND source_size IS ? AND source_mtime IS ?",
+                                     (w["id"], w["size"], w["mtime"]))
+            mine = await db.fetchone("SELECT 1 FROM subfix WHERE subtitle_id=? AND kind='fix' AND status='applied' AND result_size IS ?",
+                                     (w["id"], w["size"]))
+            if not done and not mine and not await subauto.paused():
+                await c.job.message(f"{c.name} – Clean & sync {lang.upper()}")
+                q = _Quiet(c.job)
+                q.where = c.name
+                verdict, reason = await subauto.process_one(c.job, q, w, await subauto._settings())
+                if verdict in ("review", "put_back", "error"):
+                    doubtful.append(f"{lang.upper()}: {reason}")
+        pending = await db.fetchone("SELECT review FROM subfix WHERE subtitle_id=? AND status='pending' ORDER BY id DESC LIMIT 1", (w["id"],))
+        if pending:
+            doubtful.append(f"{lang.upper()}: {pending['review'] or 'a proposal to look at'}")
+    if missing and c.cfg["bazarr_search"]:
+        last = await db.fetchone("SELECT note, updated_at FROM curate_state WHERE item_id=? AND stage='subtitles'", (c.id,))
+        searched = last and (last["note"] or "").startswith("Asked Bazarr") and \
+            (datetime.now(timezone.utc) - datetime.fromisoformat(last["updated_at"])).days < 7
+        if not searched:
+            got = []
+            for lang in missing:
+                try:
+                    res = await bazarr.auto_search(c.id, lang)
+                    if res.get("replaced"):
+                        got.append(lang)
+                except Exception:  # noqa: BLE001 - not in Bazarr, or Bazarr not reachable: the note says so below
+                    pass
+            if got:
+                await subtitles.analyse(_Quiet(c.job), item_id=c.id)
+                return "waiting", f"Bazarr found {', '.join(l.upper() for l in got)}; checked on the next run"
+            return "waiting", f"Asked Bazarr for {', '.join(l.upper() for l in missing)}; nothing above its minimum score yet"
+    if missing:
+        en_ok = "en" not in missing and "sv" in missing
+        return "needs_you", (f"No {', '.join(l.upper() for l in missing)} subtitle" +
+                             (" (the English one can be translated: Subtitles → Can be translated)" if en_ok else ""))
+    if doubtful:
+        return "needs_you", "; ".join(doubtful)[:500]
+    return "done", None
+
+
+async def s_tracks(c: _Ctx):
+    from . import library, muxarr, subclean, subembed
+    files = await db.fetchall("SELECT * FROM media_file WHERE item_id=?", (c.id,))
+    # Leftover subtitle files: light, any time.
+    extra = await subclean.candidates(c.id)
+    ready = [e for e in extra.get("external", []) if e.get("ready", True)]
+    if ready:
+        await subclean.remove(_Quiet(c.job), c.id, [e["subtitle_id"] for e in ready if e.get("subtitle_id")] or None)
+    if any((f.get("nlink") or 1) > 1 for f in files):
+        return "waiting", "Still hard-linked to a torrent; tracks are changed once qbit_manage has removed it"
+    # Muxarr, once per version of the file.
+    if await library.connections("muxarr"):
+        for f in files:
+            name = Path(f["plex_path"]).name
+            seen = await db.fetchone("SELECT event, at FROM muxarr_event WHERE file_name=? AND event IN ('Completed','Failed') "
+                                     "ORDER BY id DESC LIMIT 1", (name,))
+            fresh = seen and datetime.fromisoformat(seen["at"].replace("Z", "+00:00")).timestamp() >= (f["mtime"] or 0) - 120
+            if fresh and seen["event"] == "Failed":
+                return "needs_you", "Muxarr couldn't process the file (Fixes → Subtitles and tracks)"
+            if not fresh:
+                sent = await db.fetchone("SELECT note, version FROM curate_state WHERE item_id=? AND stage='tracks'", (c.id,))
+                if sent and (sent["note"] or "").startswith("Sent to Muxarr") and sent["version"] == await _version(c.id):
+                    return "waiting", sent["note"]
+                if not c.window:
+                    return "later", "Muxarr runs in the night window"
+                item = await db.fetchone("SELECT * FROM item WHERE id=?", (c.id,))
+                client = await muxarr._client()
+                for nm, payload in await muxarr._payloads(item):
+                    await client.webhook(payload, item_id=c.id, job_id=c.job.id, describe=f"Muxarr: process “{nm}”")
+                return "waiting", "Sent to Muxarr; it reports back when done"
+    # Embedded tracks replaced by approved external subtitles: a rewrite, night window only.
+    emb = await subembed.candidates(c.id)
+    if any(f["tracks"] for f in emb):
+        if not c.window:
+            return "later", "Removing replaced embedded subtitles waits for the night window"
+        await subembed.strip(_Quiet(c.job), c.id)
+    return "done", None
+
+
+async def s_picture(c: _Ctx):
+    from . import fixes
+    files = [f for f in await fixes._files() if f["item_id"] == c.id]
+    notes = []
+    for f in files:
+        cl = fixes.classify_color(f)
+        if not cl:
+            pass
+        elif cl["status"] == "fixable":
+            await fixes.apply_color(_Quiet(c.job), [f["id"]])
+        elif cl["status"] == "remux":
+            if not c.window:
+                return "later", "Colour info needs a lossless remux; waits for the night window"
+            await fixes.remux_color(_Quiet(c.job), [f["id"]])
+        elif cl["status"] == "rescan":
+            await fixes.rescan_for_color(_Quiet(c.job))
+            return "waiting", "Reading colour and HDR info first"
+        elif cl["status"] == "hardlinked":
+            return "waiting", "Still hard-linked to a torrent"
+        elif cl["status"] == "unsupported":
+            notes.append(cl["reason"])
+        v = f.get("video") or {}
+        if (v.get("deep") or {}).get("dv_rpu") and v.get("dv_profile") is None:
+            notes.append("Dolby Vision in the stream but not signalled in the container")
+    for f in await db.fetchall("SELECT audio FROM media_file WHERE item_id=?", (c.id,)):
+        unknown = [a for a in json.loads(f["audio"] or "[]") if not a.get("language")]
+        if unknown:
+            notes.append(f"{len(unknown)} audio track{'s' if len(unknown) != 1 else ''} with no language")
+    if notes:
+        return "needs_you", "; ".join(dict.fromkeys(notes))
+    return "done", None
+
+
+async def s_verify(c: _Ctx):
+    from . import fixes, scanner
+    mappings = await db.get_setting("path_mappings")
+    for f in await db.fetchall("SELECT * FROM media_file WHERE item_id=?", (c.id,)):
+        await scanner.probe_file(f, mappings, force=False, job_id=c.job.id)
+    await db.commit()
+    await fixes.tell_plex({c.id}, c.job.id)
+    return "done", "Curated"
+
+
+RUN = {"identify": s_identify, "inspect": s_inspect, "subtitles": s_subtitles, "tracks": s_tracks,
+       "picture": s_picture, "verify": s_verify}
+
+
+class _Quiet:
+    """Hands the Curate job to functions written for their own jobs, without them resetting its progress."""
+    def __init__(self, job):
+        self._job = job
+        self.id = job.id
+        self.where = ""
+
+    @property
+    def stop_requested(self):
+        return self._job.stop_requested
+
+    async def set_total(self, *a, **k): pass
+    async def advance(self, *a, message=None, **k):
+        if message:
+            await self.message(message)
+        await self._job.checkpoint()
+    async def message(self, text): await self._job.message(f"{self.where} – {text}" if self.where else text)
+    async def checkpoint(self): await self._job.checkpoint()
+    async def log(self, *a, **k): await self._job.log(*a, **k)
+
+
+# ---------------------------------------------------------------- running
+
+async def _items(limit: int, only: list[int] | None = None) -> list[dict]:
+    """Titles with a file that aren't curated for their current version, least far along first."""
+    from .subproblems import _title
+    sql = ("SELECT i.*, p.title AS show_title, COALESCE(p.id, i.id) AS poster_id FROM item i "
+           "LEFT JOIN item p ON p.id=i.parent_id")
+    if only:
+        rows = await db.fetchall(sql + f" WHERE i.id IN ({','.join('?' * len(only))})", tuple(only))
+    else:
+        rows = await db.fetchall(
+            sql + " WHERE i.kind IN ('movie','episode') AND EXISTS (SELECT 1 FROM media_file mf WHERE mf.item_id=i.id) "
+            "AND NOT EXISTS (SELECT 1 FROM final_lock fl WHERE fl.item_id=i.id)")
+    out = []
+    for r in rows:
+        v = await _version(r["id"])
+        st = {s["stage"]: s for s in await db.fetchall("SELECT * FROM curate_state WHERE item_id=?", (r["id"],))}
+        if not only and all(st.get(s, {}).get("status") == "done" and st[s]["version"] == v for s in STAGES):
+            continue
+        if not only and any(x["status"] == "needs_you" and x["version"] == v for x in st.values()):
+            continue                     # waits for you; picked up again when you act or the file changes
+        progress = sum(1 for s in STAGES if st.get(s, {}).get("status") == "done" and st[s]["version"] == v)
+        out.append({**r, "name": _title(r), "_progress": progress})
+    out.sort(key=lambda r: (r["_progress"], r["id"]))
+    return out[:limit]
+
+
+async def curate_item(job, item: dict, cfg: dict, window: bool) -> tuple[str, str, str | None]:
+    """Run the stages for one title until one isn't done. Returns (last stage, status, note)."""
+    c = _Ctx(job, item, cfg, window)
+    v = await _version(item["id"])
+    st = {s["stage"]: s for s in await db.fetchall("SELECT * FROM curate_state WHERE item_id=?", (item["id"],))}
+    for stage in STAGES:
+        prev = st.get(stage)
+        if prev and prev["status"] == "done" and prev["version"] == v:
+            continue
+        await job.message(f"{c.name} – {LABELS[stage]}")
+        try:
+            status, note = await RUN[stage](c)
+        except jobs.Stopped:
+            raise
+        except Exception as e:  # noqa: BLE001
+            status, note = "failed", f"{type(e).__name__}: {e}"[:400]
+            await job.log("curate", f"{c.name}: {LABELS[stage]} failed: {e}", level="error", item_id=item["id"])
+        v = await _version(item["id"])          # a stage may have changed the file
+        await _set(item["id"], stage, status, note, v)
+        if status != "done":
+            return stage, status, note
+    events.item_changed(item["id"])
+    return "verify", "done", "Curated"
+
+
+async def run(job: jobs.Job, only: list[int] | None = None) -> str:
+    cfg = await settings()
+    window = in_window(cfg)
+    todo = await _items(int(cfg["batch"]), only)
+    await job.set_total(len(todo))
+    tally: dict[str, int] = {}
+    for it in todo:
+        await job.checkpoint()
+        stage, status, note = await curate_item(job, it, cfg, window)
+        tally[status] = tally.get(status, 0) + 1
+        if status in ("needs_you", "failed"):
+            await job.log("curate", f"{it['name']}: {LABELS[stage]} – {note}", level="warning", item_id=it["id"])
+        await job.advance(message=it["name"])
+    parts = [f"{n} {k.replace('_', ' ')}" for k, n in sorted(tally.items(), key=lambda x: -x[1])]
+    return (f"Curate ({'night window' if window else 'outside the night window: light stages only'}): "
+            + (", ".join(parts) if parts else "nothing to do"))
+
+
+async def overview() -> dict:
+    """Where every title stands, and what needs you."""
+    from .subproblems import ITEM_SQL, _title
+    rows = await db.fetchall("SELECT * FROM curate_state")
+    by_item: dict[int, dict] = {}
+    for r in rows:
+        by_item.setdefault(r["item_id"], {})[r["stage"]] = r
+    total = (await db.fetchone("SELECT count(*) AS n FROM item i WHERE i.kind IN ('movie','episode') "
+                               "AND EXISTS (SELECT 1 FROM media_file mf WHERE mf.item_id=i.id)"))["n"]
+    counts = {s: {"done": 0, "waiting": 0, "needs_you": 0, "later": 0, "failed": 0} for s in STAGES}
+    curated, needs = 0, []
+    for item_id, st in by_item.items():
+        if all(st.get(s, {}).get("status") == "done" for s in STAGES):
+            curated += 1
+        for s in STAGES:
+            if s in st and st[s]["status"] in counts[s]:
+                counts[s][st[s]["status"]] += 1
+        stop = next((st[s] for s in STAGES if s in st and st[s]["status"] != "done"), None)
+        if stop and stop["status"] in ("needs_you", "failed"):
+            needs.append((item_id, stop))
+    items = []
+    for item_id, stop in sorted(needs, key=lambda x: x[1]["updated_at"] or "", reverse=True)[:500]:
+        it = await db.fetchone(ITEM_SQL + " WHERE i.id=?", (item_id,))
+        if it:
+            items.append({"id": item_id, "poster_id": it["poster_id"], "name": _title(it), "stage": stop["stage"],
+                          "status": stop["status"], "note": stop["note"], "at": stop["updated_at"]})
+    cfg = await settings()
+    return {"total": total, "seen": len(by_item), "curated": curated, "counts": counts, "needs_you": items,
+            "settings": cfg, "in_window": in_window(cfg)}
+
+
+async def retry(item_id: int) -> dict:
+    """After you've acted: run the title through again from the stage that stopped."""
+    await db.execute("DELETE FROM curate_state WHERE item_id=? AND status != 'done'", (item_id,))
+    return {"ok": True}
+
+
+async def state(item_id: int) -> list[dict]:
+    st = {r["stage"]: r for r in await db.fetchall("SELECT * FROM curate_state WHERE item_id=?", (item_id,))}
+    v = await _version(item_id)
+    return [{"stage": s, "label": LABELS[s], "status": (st[s]["status"] if s in st else "not yet"),
+             "stale": bool(s in st and st[s]["version"] != v), "note": st[s]["note"] if s in st else None,
+             "at": st[s]["updated_at"] if s in st else None} for s in STAGES]

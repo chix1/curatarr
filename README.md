@@ -67,6 +67,14 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
   detail pages, live activity log
 - [x] **2. Metadata**: edit fields and fill gaps from Radarr/Sonarr, written back to Plex with field locks;
   Fix match from the detail page and from Unmatched; "Missing metadata" filter
+- [x] **Curate**: one flow per movie and episode instead of separate automations: identify (Radarr/Sonarr link,
+  wrong Plex matches fixed by id), inspect (file, HDR details with dovi_tool/hdr10plus_tool, damage), subtitles
+  (Swedish and English: Bazarr search, Clean & sync by the evidence rules), tracks (Muxarr, leftover files,
+  replaced embedded tracks), picture (colour info; audio without a language is listed) and verify (read again, tell
+  Plex). Each stage is remembered per version of the file; a changed file starts again where it matters. Stages
+  that rewrite a file run only inside a night window you set (01:00–07:00 by default, in the container's TZ), one
+  at a time at the lowest priority, never on hard-linked files. What a stage can't decide goes to one list: Curate →
+  Needs you. "Let Curate take over" switches off the automations it does the work of (and back)
 - [x] **Logs**: what Curatarr does, which program it asks (Plex, Radarr, Sonarr, Bazarr, Muxarr, ffmpeg, ffprobe,
   ffsubsync, mkvpropedit, subcleaner…), in which job and how long each step, tool run and request takes; Python's own
   warnings and errors with stack traces. Filters for warnings, errors, debug, program and job, a per-job "where the

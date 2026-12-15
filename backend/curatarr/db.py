@@ -162,7 +162,9 @@ DEFAULT_SETTINGS = {
     "verify_batch_size": 300,          # files checked against the disk per "Verify a batch" run
     "embedded_batch_size": 20,         # files whose embedded subtitles are read per nightly batch
     "subtitle_trash_days": 30,
-    "log_retention_days": 14,          # Logs page: lines older than this are removed
+    "log_retention_days": 14,
+    "curate": {"enabled": False, "window_start": "01:00", "window_end": "07:00", "batch": 50,
+               "bazarr_search": True, "replace_damaged": False},          # Logs page: lines older than this are removed
     "subtitle_autofix": {"max_offset_s": 120.0, "max_ads": 10, "min_kept_pct": 60, "max_other_pct": 2, "use_audio": True, "batch": 200},         # removed subtitle files are kept in /config/trash this long
 }
 
@@ -197,6 +199,8 @@ async def connect() -> aiosqlite.Connection:
     await _db.executescript(cleanup.SCHEMA)
     from . import damaged
     await _db.executescript(damaged.SCHEMA)
+    from . import curate
+    await _db.executescript(curate.SCHEMA)
     await damaged.migrate(_db)
     # Jobs that were running when the container stopped cannot still be running.
     await _db.execute("UPDATE job SET status='failed', message='Interrupted by restart', "

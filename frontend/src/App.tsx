@@ -5,6 +5,7 @@ import Library from './pages/Library'
 import Detail from './pages/Detail'
 import ActivityPage from './pages/Activity'
 import Logs from './pages/Logs'
+import Curate from './pages/Curate'
 import Unmatched from './pages/Unmatched'
 import Fixes from './pages/Fixes'
 import Cleanup from './pages/Cleanup'
@@ -37,6 +38,7 @@ export default function App() {
         <Route path="/calendar" element={<Calendar />} />
         <Route path="/activity" element={<ActivityPage />} />
         <Route path="/logs" element={<Logs />} />
+        <Route path="/curate" element={<Curate />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="/lab" element={<Suspense fallback={null}><Lab /></Suspense>} />
       </Routes>

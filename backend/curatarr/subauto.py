@@ -210,9 +210,49 @@ async def candidates(limit: int, dry: bool = False) -> list[dict]:
     return out
 
 
+async def process_one(job, quiet, s: dict, cfg: dict, dry: bool = False) -> tuple[str, str]:
+    """Clean & sync one subtitle the automatic way. Returns (verdict, reason):
+    save | review | nothing | error | put_back. Used by the batch below and by Curate."""
+    from . import subfix
+    name = s["ref"]
+    try:
+        before = len(subfix._cues(Path((await subfix._source(s))[0])))
+        await subfix.propose(quiet, s["id"])
+    except Exception as e:  # noqa: BLE001
+        await job.log("subtitles", f"Clean & sync failed for {name}: {e}", level="error", item_id=s["item_id"])
+        return "error", str(e)[:200]
+    row = await db.fetchone("SELECT * FROM subfix WHERE subtitle_id=? AND kind='fix' ORDER BY id DESC LIMIT 1", (s["id"],))
+    fix = {**row, "steps": json.loads(row["steps"] or "[]"), "changes": json.loads(row["changes"] or "[]")}
+    ok, reason = judge(fix, before, cfg)
+    verdict = "nothing" if reason == "Nothing to change" else "save" if ok else "review"
+    if dry:
+        await db.execute("UPDATE subfix SET status='rejected', message='Dry run' WHERE id=?", (row["id"],))
+        return verdict, reason
+    await db.execute("UPDATE subfix SET auto=1, review=? WHERE id=?", (None if ok else reason, row["id"]))
+    if verdict == "nothing":
+        await db.execute("UPDATE subfix SET status='rejected' WHERE id=?", (row["id"],))
+    elif ok:
+        try:
+            await subfix.apply(row["id"])
+            problem = await postcheck(row["id"])
+            if problem:
+                await subfix.undo(row["id"])
+                await db.execute("UPDATE subfix SET status='pending', review=? WHERE id=?", (f"Put back after saving: {problem}", row["id"]))
+                await job.log("subtitles", f"{name}: put back after saving – {problem}", level="warning", item_id=s["item_id"])
+                return "put_back", problem
+            await db.execute("UPDATE subfix SET message=? WHERE id=?", (reason, row["id"]))
+            await job.log("subtitles", f"{name}: {reason[0].lower()}{reason[1:]}", level="success", item_id=s["item_id"])
+        except Exception as e:  # noqa: BLE001
+            await job.log("subtitles", f"Could not save {name}: {e}", level="error", item_id=s["item_id"])
+            return "error", str(e)[:200]
+    else:
+        await job.log("subtitles", f"{name}: proposal left for review – {reason}", item_id=s["item_id"])
+    events.item_changed(s["item_id"])
+    return verdict, reason
+
+
 async def run(job: jobs.Job, dry: bool = False, limit: int | None = None) -> str:
     """One batch. dry: nothing is saved and no proposal is left behind; a report says what would happen."""
-    from . import subfix
     cfg = await _settings()
     if not dry and (p := await paused()):
         return f"Paused since {p['at']}: {p['why']}. Resume it under Settings → Subtitle tools."
@@ -226,55 +266,19 @@ async def run(job: jobs.Job, dry: bool = False, limit: int | None = None) -> str
         await job.checkpoint()
         name = s["ref"]
         quiet.where = f"{k}/{len(todo)} {name}"
-        try:
-            before = len(subfix._cues(Path((await subfix._source(s))[0])))
-            await subfix.propose(quiet, s["id"])
-        except Exception as e:  # noqa: BLE001
-            failed += 1
-            await job.log("subtitles", f"Clean & sync failed for {name}: {e}", level="error", item_id=s["item_id"])
-            report.append({"item_id": s["item_id"], "file": name, "verdict": "error", "reason": str(e)[:200]})
-            await job.advance(message=name)
-            continue
-        row = await db.fetchone("SELECT * FROM subfix WHERE subtitle_id=? AND kind='fix' ORDER BY id DESC LIMIT 1", (s["id"],))
-        fix = {**row, "steps": json.loads(row["steps"] or "[]"), "changes": json.loads(row["changes"] or "[]")}
-        ok, reason = judge(fix, before, cfg)
-        verdict = "nothing" if reason == "Nothing to change" else "save" if ok else "review"
+        verdict, reason = await process_one(job, quiet, s, cfg, dry)
         report.append({"item_id": s["item_id"], "file": name, "verdict": verdict, "reason": reason})
+        saved += verdict == "save"
+        review += verdict == "review"
+        unchanged += verdict == "nothing"
+        failed += verdict == "error"
+        checks += verdict == "put_back"
         if verdict == "review":
             key = re.sub(r"[-\d.]+", "N", reason)
             reasons[key] = reasons.get(key, 0) + 1
-        if dry:
-            await db.execute("UPDATE subfix SET status='rejected', message='Dry run' WHERE id=?", (row["id"],))
-            saved += verdict == "save"
-            review += verdict == "review"
-            unchanged += verdict == "nothing"
-            await job.advance(message=name)
-            continue
-        await db.execute("UPDATE subfix SET auto=1, review=? WHERE id=?", (None if ok else reason, row["id"]))
-        if verdict == "nothing":
-            unchanged += 1
-            await db.execute("UPDATE subfix SET status='rejected' WHERE id=?", (row["id"],))
-        elif ok:
-            try:
-                await subfix.apply(row["id"])
-                problem = await postcheck(row["id"])
-                if problem:
-                    checks += 1
-                    await subfix.undo(row["id"])
-                    await db.execute("UPDATE subfix SET status='pending', review=? WHERE id=?", (f"Put back after saving: {problem}", row["id"]))
-                    await job.log("subtitles", f"{name}: put back after saving – {problem}", level="warning", item_id=s["item_id"])
-                else:
-                    await db.execute("UPDATE subfix SET message=? WHERE id=?", (reason, row["id"]))
-                    saved += 1
-                    await job.log("subtitles", f"{name}: {reason[0].lower()}{reason[1:]}", level="success", item_id=s["item_id"])
-            except Exception as e:  # noqa: BLE001
-                failed += 1
-                await job.log("subtitles", f"Could not save {name}: {e}", level="error", item_id=s["item_id"])
-        else:
-            review += 1
-            await job.log("subtitles", f"{name}: proposal left for review – {reason}", item_id=s["item_id"])
-        events.item_changed(s["item_id"])
         await job.advance(message=name)
+        if dry:
+            continue
         # Circuit breaker: something is off (a tool update, a mount, a bad setting) when this happens.
         why = None
         if k >= BREAKER["after"] and review / k > BREAKER["review_share"]:

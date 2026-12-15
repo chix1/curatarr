@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS automation (
 
 
 def _job_types():
-    from . import bazarr, cleanup, final, fixes, library, muxarr, plexmedia, scanner, subauto, subclean, subembed, subtitles
+    from . import bazarr, cleanup, curate, final, fixes, library, muxarr, plexmedia, scanner, subauto, subclean, subembed, subtitles
     return {
         "sync": {"details": 'Asks Plex for new and changed titles and files, and Radarr/Sonarr for their movies, series and custom-format scores. Only what changed is stored. Reads nothing from disk. Talks to: Plex, Radarr, Sonarr (reads only).',
                  "label": "Library sync", "touches_disks": False,
@@ -52,6 +52,10 @@ def _job_types():
                  "label": "Set colour info", "touches_disks": True,
                       "description": "Write missing colour info (SDR, HDR10, HLG) into MKV headers. Hard-linked files are skipped.",
                       "run": lambda job: fixes.apply_color(job)},
+        "curate": {"details": "Takes every movie and episode through the same stages in order: identify (Radarr/Sonarr link, wrong Plex matches by id), inspect (file and HDR details, damage), subtitles (Swedish and English: Bazarr search, Clean & sync), tracks (Muxarr, leftover files, replaced embedded tracks), picture (colour info) and verify (read again, tell Plex). Stages that rewrite a file only run inside the night window you set, one at a time at the lowest priority, never on hard-linked files. What it can't decide goes to Curate → Needs you. Talks to: Plex, Radarr, Sonarr, Bazarr, Muxarr.",
+                   "label": "Curate", "touches_disks": True,
+                   "description": "Take titles through identify, inspect, subtitles, tracks, picture and verify; rewrites only in the night window.",
+                   "run": lambda job: curate.run(job)},
         "hdr_details": {"details": "Reads the first frames of every 10-bit or HDR file Curatarr hasn't looked into yet: HDR10 mastering display and light levels (MaxCLL/MaxFALL), HDR10+ dynamic metadata, Dolby Vision RPUs and the transfer the frames carry. New files get this when they are scanned. Reads a few MB at the start of each file; changes nothing.",
                         "label": "Read HDR details", "touches_disks": True,
                         "description": "Read HDR10, HDR10+ and Dolby Vision details from the first frames of 10-bit/HDR files.",
@@ -126,6 +130,7 @@ def catalog():
 
 DEFAULTS = [
     ("Library sync", "sync", {"type": "interval", "hours": 6}, 1),
+    ("Curate", "curate", {"type": "interval", "hours": 1}, 0),
     ("Check hard links", "hardlinks", {"type": "daily", "time": "04:00"}, 1),
     ("Set colour info", "fix_color", {"type": "daily", "time": "05:00"}, 0),
     ("Read HDR details", "hdr_details", {"type": "daily", "time": "04:45"}, 1),
