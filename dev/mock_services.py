@@ -576,6 +576,16 @@ def profiles():
     return [PROFILE]
 
 
+COMMANDS: list = []
+
+
+@arr.post("/api/v3/command")
+async def arr_command(request: Request):
+    body = await request.json()
+    COMMANDS.append(body)
+    return {"id": len(COMMANDS), "name": body.get("name"), "status": "queued"}
+
+
 @arr.get("/api/v3/release")
 def releases(movieId: int | None = None, seriesId: int | None = None, seasonNumber: int | None = None, episodeId: int | None = None):
     base = [

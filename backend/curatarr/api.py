@@ -199,8 +199,15 @@ async def put_settings(body: dict = Body()):
             for k in ("window_start", "window_end"):
                 if k in value and not _re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(value[k])):
                     raise HTTPException(422, f"{k} must be HH:MM")
-            if "better_per_night" in value:
-                value["better_per_night"] = max(0, min(200, int(value["better_per_night"])))
+        if key == "shrink":
+            value = {**(await db.get_setting("shrink") or {}), **value}
+            value["crf"] = max(18, min(45, int(value.get("crf", 30))))
+            value["preset"] = max(2, min(12, int(value.get("preset", 6))))
+            value["keep_days"] = max(0, min(60, int(value.get("keep_days", 7))))
+            value["min_saving_pct"] = max(5, min(80, int(value.get("min_saving_pct", 25))))
+            value["tests_per_night"] = max(0, min(200, int(value.get("tests_per_night", 10))))
+        if key == "curate" and "better_per_night" in value:
+            value["better_per_night"] = max(0, min(200, int(value["better_per_night"])))
         if key == "log_retention_days":
             value = max(1, min(365, int(value)))
         if key == "subtitle_languages":
@@ -622,7 +629,7 @@ async def webhook(kind: str, body: dict = Body()):
 # ---------------------------------------------------------------- curate
 
 CURATE_REPLACES = ["subtitles_autofix", "subtitles_embedded_strip", "subtitles_cleanup", "fix_color", "hdr_details",
-                   "muxarr_queue", "subtitles"]
+                   "muxarr_queue", "subtitles", "subtitles_embedded"]
 
 
 @router.get("/curate")
@@ -827,6 +834,35 @@ async def dismiss_finding(body: dict = Body()):
     await db.execute("UPDATE title_finding SET dismissed=1 WHERE id=?", (int(body.get("id") or 0),))
     await db.commit()
     inbox.invalidate()
+    return {"ok": True}
+
+
+@router.get("/shrink")
+async def shrink_overview():
+    from . import shrink
+    return await shrink.overview()
+
+
+@router.post("/shrink/{file_id}/{action}")
+async def shrink_action(file_id: int, action: str):
+    from . import shrink
+    fn = {"approve": shrink.approve, "cancel": shrink.cancel, "undo": shrink.undo}.get(action)
+    if not fn:
+        raise HTTPException(404, "Unknown action")
+    return await _guarded(fn(file_id))
+
+
+@router.get("/items/{item_id}/shrink")
+async def shrink_item(item_id: int):
+    from . import shrink
+    return await shrink.for_item(item_id)
+
+
+@router.put("/items/{item_id}/shrink")
+@router.post("/items/{item_id}/shrink")
+async def shrink_item_pref(item_id: int, body: dict = Body()):
+    from . import shrink
+    await shrink.set_pref(item_id, body.get("mode"), body.get("season"))
     return {"ok": True}
 
 
@@ -1062,7 +1098,10 @@ async def item_muxarr(item_id: int):
 @router.get("/automations")
 async def list_automations():
     from . import automations
-    return {"automations": await automations.all_rows(), "job_types": automations.catalog()}
+    rows = await automations.all_rows()
+    curate_on = any(r["job_type"] == "curate" and r["enabled"] for r in rows)
+    return {"automations": rows, "job_types": automations.catalog(),
+            "handled_by_curate": CURATE_REPLACES if curate_on else []}
 
 
 def _automation_body(body):

@@ -15,7 +15,7 @@ import time
 from . import db
 
 GROUPS = {"match": "Plex match", "file": "File", "subtitles": "Subtitles", "picture": "Picture and sound",
-          "replace": "Worth replacing", "curate": "Curate"}
+          "replace": "Worth replacing", "size": "Smaller files", "curate": "Curate"}
 SEVERITY = {"error": 0, "warning": 1, "info": 2}
 
 _cache: dict = {"at": 0.0, "data": None}

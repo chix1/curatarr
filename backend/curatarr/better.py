@@ -62,6 +62,16 @@ def pick(releases: list[dict], reasons: set[str], current: dict, season: bool) -
         if season and not r.get("full_season"):
             continue
         qd = r.get("quality_delta")
+        if "size:large" in reasons and not season and current.get("size") and r.get("size") and (qd or 0) >= 0 \
+                and r["size"] <= current["size"] * 0.6 and MODERN.search(r.get("title") or ""):
+            reason = (f"same quality{' or better' if (qd or 0) > 0 else ''}, "
+                      f"{current['size'] / GB:.1f} → {r['size'] / GB:.1f} GB")
+            key = (0, r.get("score_delta") or 0, -(r.get("size") or 0), r.get("seeders") or 0)
+            if best is None or key > best[0]:
+                best, why = (key, r), reason
+            continue
+        if not reasons - {"size:large"}:
+            continue
         if qd is not None and qd > 0:
             reason = f"higher quality ({current.get('quality') or '?'} → {r['quality']})"
         elif qd is not None and qd < 0:
@@ -104,7 +114,8 @@ async def _save(item_id: int, season: int | None, found: dict | None, why: str |
     seeds = f", {found['seeders']} seeders" if found.get("protocol") == "torrent" else ""
     await inbox.put_finding(item_id, {
         "code": "replace:better", "group": "replace", "severity": "warning",
-        "label": f"Better {'season pack' if season is not None else 'release'} found: {why}",
+        "label": (f"Smaller {'season pack' if season is not None else 'release'} found: {why}" if why and why.startswith("same quality")
+                  else f"Better {'season pack' if season is not None else 'release'} found: {why}"),
         "detail": f"{found['title']} · {found.get('quality')} · {size}{score}{seeds} · {found.get('indexer')}",
         "actions": [{"label": "Grab", "post": f"/fixes/better/{item_id}/grab"},
                     {"label": "Compare all", "to": f"/item/{item_id}?tab=replace"}]})
@@ -149,11 +160,14 @@ async def set_pref(item_id: int, mode: str | None, season: int | None = None):
 
 
 async def run(job, limit: int, everywhere: bool = True) -> str | None:
+    from . import shrink
+    scfg = await shrink.settings()
+    smaller = bool(scfg.get("smaller_releases"))
     """Search the flagged titles that are due, up to `limit` searches in twelve hours. With the
     general search off, only titles you switched on are searched; titles you switched off never are."""
     from . import locks
     pref = await prefs()
-    if not everywhere and "on" not in pref.values():
+    if not everywhere and not smaller and "on" not in pref.values():
         return None
     locked = await locks.locked_set()
     since = (_now() - timedelta(hours=12)).isoformat(timespec="seconds")
@@ -163,7 +177,13 @@ async def run(job, limit: int, everywhere: bool = True) -> str | None:
         return "search limit for tonight reached"
     due_before = (_now() - timedelta(days=RECHECK_DAYS)).isoformat(timespec="seconds")
     checked = {r["item_id"]: r["checked_at"] for r in await db.fetchall("SELECT item_id, checked_at FROM better_check")}
-    flagged = await _flagged()
+    flagged = await _flagged() if (everywhere or "on" in pref.values()) else {}
+    big: set[int] = set()
+    if smaller:
+        # Large files: ask for a release of the same quality at most 60 % of the size.
+        for f in await shrink.candidates({**scfg, "enabled": True}):
+            flagged.setdefault(f["item_id"], set()).add("size:large")
+            big.add(f["item_id"])
     groups: dict[tuple, dict] = {}
     for item_id, reasons in flagged.items():
         if checked.get(item_id, "") >= due_before:
@@ -175,8 +195,12 @@ async def run(job, limit: int, everywhere: bool = True) -> str | None:
             continue                      # approved and locked: never upgraded
         ep = it["kind"] == "episode"
         mode = mode_for(pref, it["parent_id"] if ep else item_id, it["season"] if ep else None)
-        if mode == "off" or (mode != "on" and not everywhere):
+        if mode == "off":
             continue
+        if mode != "on" and not everywhere:
+            if item_id not in big:
+                continue
+            reasons = {"size:large"}
         pack_ok = ep and not await locks.locked_episodes(it["parent_id"], it["season"])
         key = ("s", it["parent_id"], it["season"]) if pack_ok else ("m", item_id)
         g = groups.setdefault(key, {"first": item_id, "reasons": set(), "members": [],

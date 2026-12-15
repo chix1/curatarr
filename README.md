@@ -94,6 +94,19 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
   each movie, series or season can be set to "always" or "never" on its Replace tab. Nothing locked as final is
   ever upgraded or replaced by Curatarr – no proposal, no grab from Fixes or the Replace tab, no damaged-file
   replacement, and no season pack for a season with a locked episode – until it's unlocked
+- [x] **Smaller files** (Curate, night window, off by default): files with plenty of bits per pixel get their
+  picture test-encoded to AV1 (SVT-AV1, 10-bit) on three 20-second samples, each compared frame by frame with the
+  original – VMAF when ffmpeg has it, else SSIM – and tried once more at higher quality if needed. What keeps its
+  quality and saves at least 25 % is proposed under Fixes ("Shrink tonight"), or shrunk on its own if you allow it.
+  Only the picture is encoded: audio, subtitles, attachments, chapters and tags are copied as they are. The encode
+  starts only if it can finish inside the night window, runs at the lowest priority, is checked (same length, same
+  streams, really smaller) and only then replaces the file; the original is kept beside it for a week for Undo.
+  Radarr/Sonarr rescan and Plex is told. Dolby Vision and HDR10+ files, files still shared with a torrent and – unless
+  allowed – titles locked as final are never touched; any movie, series or season can be set to always or never.
+  "Look for smaller releases" asks Radarr/Sonarr for a release of the same quality at most 60 % of the size
+- [x] **Metadata gaps** (Curate, Identify): fields Plex has left empty – summary, year, release date, genres,
+  studio, content rating – are filled from Radarr/Sonarr and locked; nothing with a value or a lock is changed.
+  A title without a poster is listed under Fixes
 - [x] **Posters through Posterizarr**: a Posters tab shows the poster in Plex next to Posterizarr's poster, background
   and season posters for the title, found in Posterizarr's asset tree (LibraryFolders on: library/folder/file). "Find a
   new …" asks Posterizarr for candidates from TMDB, TVDB and Fanart.tv by the title's ids; the one you pick is handed to

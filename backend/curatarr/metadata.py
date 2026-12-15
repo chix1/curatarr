@@ -255,3 +255,36 @@ async def apply_match(item_id: int, guid: str, name: str, year=None) -> dict:
 
     asyncio.create_task(follow_up())
     return {"ok": True}
+
+
+GAP_FIELDS = ("summary", "year", "originallyAvailableAt", "genre", "studio", "contentRating")
+FILL_SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta_filled (
+    item_id    INTEGER PRIMARY KEY,   -- a movie or a series
+    checked_at TEXT NOT NULL,
+    filled     TEXT
+);
+"""
+
+
+async def fill_gaps(item_id: int, every_days: int = 30) -> dict:
+    """Empty fields in Plex filled from Radarr/Sonarr – never a field that has a value or is locked.
+    Checked at most every `every_days` per title. Returns {"filled": [...], "no_poster": bool}."""
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    seen = await db.fetchone("SELECT checked_at FROM meta_filled WHERE item_id=?", (item_id,))
+    if seen and seen["checked_at"] >= (now - timedelta(days=every_days)).isoformat(timespec="seconds"):
+        return {"filled": [], "no_poster": False, "skipped": True}
+    info = await read(item_id)
+    changes = {}
+    for f in info["fields"]:
+        if f["name"] in GAP_FIELDS and not f["locked"] and not f["value"] and f.get("suggestion"):
+            changes[f["name"]] = f["suggestion"]
+    if changes:
+        # Filled fields are locked, so Plex's agent doesn't blank them again.
+        await write(item_id, changes, {})
+    await db.execute("INSERT INTO meta_filled (item_id, checked_at, filled) VALUES (?,?,?) ON CONFLICT(item_id) DO UPDATE "
+                     "SET checked_at=excluded.checked_at, filled=excluded.filled",
+                     (item_id, now.isoformat(timespec="seconds"), ",".join(changes) or None))
+    labels = dict((f[0], f[1]) for f in FIELDS)
+    return {"filled": [labels[k] for k in changes], "no_poster": not info.get("has_poster")}

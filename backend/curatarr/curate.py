@@ -93,7 +93,7 @@ async def s_identify(c: _Ctx):
     item = c.item
     show = item if item["kind"] == "movie" else await db.fetchone("SELECT * FROM item WHERE id=?", (item["parent_id"],))
     if show and show.get("arr_id"):
-        return "done", None
+        return "done", await _fill_gaps(show)
     # Not linked: is it a wrong Plex match of a title Radarr/Sonarr has? Find it by file or folder.
     from . import metadata, unmatched
     kind = "movie" if item["kind"] == "movie" else "show"
@@ -108,6 +108,24 @@ async def s_identify(c: _Ctx):
             except Exception as e:  # noqa: BLE001
                 return "needs_you", f"Wrong match in Plex and no sure match by id: {e}"
     return "needs_you", f"Not in {'Radarr' if kind == 'movie' else 'Sonarr'}, so it can't be curated (Unmatched shows why)"
+
+
+async def _fill_gaps(top: dict) -> str | None:
+    """Plex fields left empty get Radarr's/Sonarr's value; a missing poster is listed under Fixes."""
+    from . import inbox, metadata
+    try:
+        res = await metadata.fill_gaps(top["id"])
+    except Exception as exc:  # Plex away for a moment: not a reason to stop the title
+        return f"Metadata not checked: {exc}"
+    if res.get("skipped"):
+        return None
+    if res["no_poster"]:
+        await inbox.put_finding(top["id"], {"code": "match:no-poster", "group": "match", "severity": "warning",
+                                            "label": "No poster in Plex", "detail": None,
+                                            "actions": [{"label": "Posters", "to": f"/item/{top['id']}?tab=posters"}]})
+    else:
+        await inbox.drop_finding(top["id"], "match:no-poster")
+    return f"Filled from Radarr/Sonarr: {', '.join(res['filled'])}" if res["filled"] else None
 
 
 async def s_inspect(c: _Ctx):
@@ -394,6 +412,10 @@ async def run(job: jobs.Job, only: list[int] | None = None) -> str:
     if window and not only:
         from . import better
         msg = await better.run(job, int(cfg.get("better_per_night", 20)), bool(cfg.get("better_search")))
+        if msg:
+            parts.append(msg)
+        from . import shrink
+        msg = await shrink.run(job, cfg)
         if msg:
             parts.append(msg)
     return (f"Curate ({'night window' if window else 'outside the night window: light stages only'}): "

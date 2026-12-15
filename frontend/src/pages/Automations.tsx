@@ -14,7 +14,7 @@ const when = whenShort
 export default function Automations() {
   const [params] = useSearchParams()
   const editId = Number(params.get('edit')) || null
-  const { data } = useQuery({ queryKey: ['automations'], queryFn: () => api<{ automations: Automation[]; job_types: JobType[] }>('/automations') })
+  const { data } = useQuery({ queryKey: ['automations'], queryFn: () => api<{ automations: Automation[]; job_types: JobType[]; handled_by_curate: string[] }>('/automations') })
   const [adding, setAdding] = useState(false)
   const types = Object.fromEntries((data?.job_types ?? []).map((t) => [t.id, t]))
 
@@ -31,8 +31,20 @@ export default function Automations() {
       {adding && data && <Editor types={data.job_types} onDone={() => setAdding(false)} />}
 
       <div className="mt-6 space-y-3">
-        {data?.automations.map((a) => <Row key={a.id} a={a} type={types[a.job_type]} types={data.job_types} startEditing={a.id === editId} />)}
+        {data?.automations.filter((a) => !data.handled_by_curate.includes(a.job_type) || a.enabled)
+          .map((a) => <Row key={a.id} a={a} type={types[a.job_type]} types={data.job_types} startEditing={a.id === editId} />)}
       </div>
+      {data && data.handled_by_curate.length > 0 && (
+        <details className="mt-6 text-sm text-zinc-500">
+          <summary className="cursor-pointer hover:text-zinc-300">
+            {data.automations.filter((a) => data.handled_by_curate.includes(a.job_type) && !a.enabled).length} switched off, because Curate does their work
+          </summary>
+          <div className="mt-3 space-y-3 opacity-70">
+            {data.automations.filter((a) => data.handled_by_curate.includes(a.job_type) && !a.enabled)
+              .map((a) => <Row key={a.id} a={a} type={types[a.job_type]} types={data.job_types} />)}
+          </div>
+        </details>
+      )}
     </div>
   )
 }
