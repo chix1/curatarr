@@ -9,7 +9,7 @@ type Format = { name: string; score: number }
 type FileInfo = { path?: string; size?: number; date_added?: string; quality?: string; score?: number | null; formats: Format[]
   release_group?: string; scene_name?: string; edition?: string; languages?: string[]; media_info?: Record<string, any>; quality_cutoff_not_met?: boolean }
 type Profile = { name: string; upgrade_allowed: boolean; cutoff_quality?: string; cutoff_score?: number; min_score?: number; min_upgrade_score?: number }
-type Current = { arr: string; arr_name: string; arr_url: string; kind: string; title: string; slug?: string; monitored?: boolean
+type Current = { season?: number | null; arr: string; arr_name: string; arr_url: string; kind: string; title: string; slug?: string; monitored?: boolean
   profile?: Profile; file?: FileInfo | null; seasons?: { season: number; episodes: number; files: number; min_score?: number | null; max_score?: number | null; qualities: Record<string, number> }[]
   history: { date: string; event: string; source_title: string; quality?: string; score?: number; indexer?: string; client?: string }[]
   queue: { title: string; status: string; state: string; size: number; left: number; eta?: string; quality?: string; messages: string[] }[] }
@@ -155,9 +155,19 @@ export default function Replace({ itemId, kind }: { itemId: number; kind: string
       )}
 
       {kind !== 'show' && !search && (
-        <button onClick={() => setSearch({})} className="inline-flex items-center gap-2 rounded-lg bg-amber-500 px-4 py-2 text-sm font-medium text-zinc-950 hover:bg-amber-400">
-          <Search size={16} />Interactive search
-        </button>
+        <div className="flex flex-wrap items-center gap-3">
+          <button onClick={() => setSearch({})} className="inline-flex items-center gap-2 rounded-lg bg-amber-500 px-4 py-2 text-sm font-medium text-zinc-950 hover:bg-amber-400">
+            <Search size={16} />{kind === 'episode' ? 'Search this episode' : 'Interactive search'}
+          </button>
+          {kind === 'episode' && c.season != null && (
+            <>
+              <button onClick={() => setSearch({ season: c.season! })} className="inline-flex items-center gap-2 rounded-lg border border-zinc-700 px-4 py-2 text-sm hover:border-amber-500/60">
+                <Search size={16} />Search whole season {c.season}
+              </button>
+              <span className="text-xs text-zinc-500">Season packs: Sonarr imports the episodes where the pack is an upgrade or the file is missing.</span>
+            </>
+          )}
+        </div>
       )}
       {search && <Results itemId={itemId} season={search.season} arrName={arrName} cutoff={c.profile?.cutoff_score} onClose={() => setSearch(null)} />}
     </div>

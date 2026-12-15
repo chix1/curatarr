@@ -102,6 +102,7 @@ async def current(item_id: int) -> dict:
         if item["kind"] == "episode":
             ep = next((e for e in episodes if e.get("seasonNumber") == item["season"] and e.get("episodeNumber") == item["episode"]), None)
             out["episode_id"] = ep and ep["id"]
+            out["season"] = item["season"]
             out["file"] = _file_view(files.get((ep or {}).get("episodeFileId")), profile, scores)
         else:
             seasons = {}
@@ -162,7 +163,7 @@ async def search(item_id: int, season: int | None = None) -> dict:
     else:
         s = await client.one_series(show["arr_id"])
         profile = profiles.get(s.get("qualityProfileId"))
-        if item["kind"] == "episode":
+        if item["kind"] == "episode" and season is None:
             raw = await client.releases(episode_id=cur.get("episode_id"), item_id=item_id,
                                         describe=f"Sonarr: interactive search for {show['title']} S{item['season']:02d}E{item['episode']:02d}")
         else:

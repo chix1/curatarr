@@ -230,6 +230,17 @@ async def replace_one(file_name: str, item_id: int, job=None) -> str:
         else:
             releases = await client.releases(episode_id=episode_id, item_id=item_id, describe=f"Sonarr: search a replacement for {label}")
         best = pick(releases, old_release)
+        pack = False
+        if not best and conn["kind"] == "sonarr":
+            # Nothing for the episode alone: a season pack has it too. Sonarr imports the damaged (by
+            # then missing) episode from it; the other episodes only if the pack is an upgrade.
+            if job:
+                await job.message(f"{label}: nothing for the episode, Sonarr searches for season packs")
+            season_rel = await client.releases(series_id=show["arr_id"], season=item["season"], item_id=item_id,
+                                               describe=f"Sonarr: search season {item['season']} packs for {label}")
+            best = pick([r for r in season_rel or [] if r.get("fullSeason")], old_release)
+            pack = bool(best)
+            releases = (releases or []) + (season_rel or [])
         if not best:
             note = (f"{arr} found {len(releases or [])} releases, none it would take"
                     + (" apart from the one the damaged file came from" if old_release else "") + "; find a copy yourself")
@@ -245,7 +256,8 @@ async def replace_one(file_name: str, item_id: int, job=None) -> str:
         await client.grab(best["guid"], best["indexerId"], item_id=item_id,
                           describe=f"{arr}: grab “{best.get('title')}” to replace the damaged file")
         await _set(file_name, item_id, "grabbed", best.get("title"),
-                   f"{((best.get('quality') or {}).get('quality') or {}).get('name') or ''}, score {best.get('customFormatScore')}")
+                   f"{'season pack, ' if pack else ''}{((best.get('quality') or {}).get('quality') or {}).get('name') or ''}, "
+                   f"score {best.get('customFormatScore')}")
         await events.log(conn["kind"], f"{label}: damaged file deleted, {arr} is downloading “{best.get('title')}”",
                          level="success", item_id=item_id)
         return "grabbed"

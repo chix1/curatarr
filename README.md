@@ -131,8 +131,8 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
   limit per run, titles you keep and titles locked as final are never touched, and every action is in the history
 - [x] **Damaged files** (Fixes): files Muxarr reports as broken (couldn't read part of it, truncated, shorter than
   it should be) get their own list. Replace has Radarr/Sonarr search, skips the release the damaged file came from
-  and anything the profile turns down, deletes the damaged file only when a replacement is there, and grabs the
-  best one; the import (webhook) marks it replaced. Radarr/Sonarr delete the subtitle files with the video, so
+  and anything the profile turns down (for an episode with nothing on its own, season packs are tried), deletes
+  the damaged file only when a replacement is there, and grabs the best one; the import (webhook) marks it replaced. Radarr/Sonarr delete the subtitle files with the video, so
   Curatarr keeps them aside in /config/backup/replaced and puts them back next to the new file (a subtitle Bazarr
   already fetched for it is kept); Clean & sync then checks their timing. When nothing is found the file stays, for
   you to find a copy
