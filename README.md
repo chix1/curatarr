@@ -167,8 +167,9 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
   Started by hand per title after seeing how many lines and characters go to the paid service; sent the way Bazarr
   does (`/api/translate/content`), timings kept, and the result is a proposal to check in the lab before saving
 - [x] **HDR details** from the first frames of 10-bit/HDR files: HDR10 mastering display and MaxCLL/MaxFALL,
-  HDR10+ dynamic metadata, Dolby Vision RPUs and profile, the transfer the frames carry; shown in media info
-- [ ] **Dolby Vision FEL/MEL and CM version** (needs dovi_tool)
+  HDR10+ dynamic metadata, Dolby Vision RPUs and profile, the transfer the frames carry; and with dovi_tool and
+  hdr10plus_tool (quietvoid, MIT, in the image) on the first 20 seconds of the stream: Dolby Vision FEL/MEL, CM
+  version, RPU mastering and L6 levels, and HDR10+ for certain with its profile. Shown in media info
 - [ ] **3. Subtitles via Bazarr**: search and pick manually, download missing, sync, Bazarr mods for
   clean-up, a manual editor, and a sync check with the video
 - [ ] **4. Replace files**: Radarr/Sonarr interactive search inside Curatarr

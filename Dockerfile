@@ -6,6 +6,16 @@ RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 
+# --- HDR tools (quietvoid, MIT): Dolby Vision and HDR10+ metadata ---------------
+FROM alpine:3.20 AS hdrtools
+ARG DOVI_TOOL_VERSION=2.3.3
+ARG HDR10PLUS_TOOL_VERSION=1.7.1
+RUN apk add --no-cache curl tar \
+ && mkdir /out && cd /out \
+ && curl -fsSL "https://github.com/quietvoid/dovi_tool/releases/download/${DOVI_TOOL_VERSION}/dovi_tool-${DOVI_TOOL_VERSION}-x86_64-unknown-linux-musl.tar.gz" | tar xz \
+ && curl -fsSL "https://github.com/quietvoid/hdr10plus_tool/releases/download/${HDR10PLUS_TOOL_VERSION}/hdr10plus_tool-${HDR10PLUS_TOOL_VERSION}-x86_64-unknown-linux-musl.tar.gz" | tar xz \
+ && chmod 755 dovi_tool hdr10plus_tool && ./dovi_tool --version && ./hdr10plus_tool --version
+
 # --- app --------------------------------------------------------------------
 FROM python:3.13-slim
 COPY docker/build_dicts.sh /tmp/build_dicts.sh
@@ -20,6 +30,7 @@ COPY backend/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 COPY backend/curatarr ./curatarr
 COPY --from=web /web/dist ./static
+COPY --from=hdrtools /out/dovi_tool /out/hdr10plus_tool /usr/local/bin/
 
 ENV CURATARR_CONFIG=/config \
     CURATARR_STATIC=/app/static \

@@ -78,6 +78,92 @@ async def deep_hdr(path: str) -> dict:
     return d
 
 
+TOOL_SECONDS = 20          # how much of the video stream the HDR tools look at
+
+
+def _tool(name: str) -> str | None:
+    import shutil
+    return shutil.which(name, path=os.environ.get("CURATARR_BIN", "") + os.pathsep + os.environ.get("PATH", ""))
+
+
+async def _pipe(path: str, tool_args: list[str], timeout: int = 300) -> tuple[int, str]:
+    """The first seconds of the video stream as raw HEVC, piped into a tool, at the lowest priority.
+    Nothing is written to disk but the tool's own small output."""
+    import shlex
+    ff = ["ffmpeg", "-nostdin", "-v", "error", "-t", str(TOOL_SECONDS), "-i", path, "-map", "0:v:0", "-c:v", "copy",
+          "-bsf:v", "hevc_mp4toannexb", "-f", "hevc", "-"]
+    prio = "ionice -c 3 nice -n 19 " if _tool("ionice") else "nice -n 19 "
+    cmd = f"{prio}{shlex.join(ff)} 2>/dev/null | {shlex.join(tool_args)}"
+    proc = await asyncio.create_subprocess_exec("sh", "-c", cmd, stdin=asyncio.subprocess.DEVNULL,
+                                                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        return 124, "timed out"
+    return proc.returncode, (out or b"").decode(errors="replace")
+
+
+def parse_dovi_summary(text: str) -> dict:
+    """dovi_tool info --summary → profile, enhancement layer, CM version, mastering and light levels."""
+    import re
+    d: dict = {}
+    if m := re.search(r"Profile:\s*(\d+)(?:\s*\((\w+)\))?", text):
+        d["profile"] = int(m.group(1))
+        if m.group(2):
+            d["el"] = m.group(2).upper()           # FEL / MEL
+    if m := re.search(r"DM version:\s*(\d+)\s*\(CM\s*(v[\d.]+)\)", text):
+        d["dm_version"], d["cm_version"] = int(m.group(1)), m.group(2)
+    if m := re.search(r"Frames:\s*(\d+)", text):
+        d["frames"] = int(m.group(1))
+    if m := re.search(r"Scene/shot count:\s*(\d+)", text):
+        d["scenes"] = int(m.group(1))
+    if m := re.search(r"RPU mastering display:\s*([\d.]+)/([\d.]+)\s*nits", text):
+        d["mastering_min"], d["mastering_max"] = float(m.group(1)), float(m.group(2))
+    if m := re.search(r"L6 metadata:.*?MaxCLL:\s*([\d.]+)\s*nits,\s*MaxFALL:\s*([\d.]+)", text):
+        d["l6_max_cll"], d["l6_max_fall"] = float(m.group(1)), float(m.group(2))
+    return d
+
+
+async def hdr_tools(path: str, video: dict) -> dict:
+    """dovi_tool and hdr10plus_tool on the first seconds of an HEVC stream: what ffprobe can't tell
+    (Dolby Vision FEL/MEL and CM version; HDR10+ for certain, with its profile)."""
+    out: dict = {}
+    if video.get("codec") != "hevc":
+        return out
+    deep = video.get("deep") or {}
+    tmp_dir = Path(os.environ.get("CURATARR_CONFIG", "/config")) / "cache" / "hdr"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    tag = f"{os.getpid()}-{abs(hash(path))}"
+    if (video.get("dv_profile") is not None or deep.get("dv_rpu")) and _tool("dovi_tool"):
+        rpu = tmp_dir / f"{tag}.rpu"
+        code, log = await _pipe(path, [_tool("dovi_tool"), "extract-rpu", "-", "-o", str(rpu)])
+        if rpu.exists() and rpu.stat().st_size:
+            proc = await asyncio.create_subprocess_exec(_tool("dovi_tool"), "info", "-i", str(rpu), "--summary",
+                                                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            text = (await proc.communicate())[0].decode(errors="replace")
+            out["dovi"] = parse_dovi_summary(text) or {"error": text.strip()[-200:]}
+        else:
+            out["dovi"] = {"error": (log.strip().splitlines() or ["no RPU found"])[-1][:200]}
+        rpu.unlink(missing_ok=True)
+    pq = (video.get("color_transfer") or deep.get("transfer")) == "smpte2084" or deep.get("mastering")
+    if pq and _tool("hdr10plus_tool"):
+        js = tmp_dir / f"{tag}.json"
+        code, log = await _pipe(path, [_tool("hdr10plus_tool"), "extract", "-l", "300", "-", "-o", str(js)])
+        if js.exists() and js.stat().st_size:
+            try:
+                meta = json.loads(js.read_text())
+                out["hdr10plus_tool"] = {"present": True, "profile": (meta.get("JSONInfo") or {}).get("HDR10plusProfile"),
+                                         "frames_read": len(meta.get("SceneInfo") or [])}
+            except ValueError:
+                out["hdr10plus_tool"] = {"present": True}
+        else:
+            out["hdr10plus_tool"] = {"present": False} if "doesn't contain" in log else {"present": False, "note": log.strip()[-200:]}
+        js.unlink(missing_ok=True)
+    out["tools_read"] = bool(out)
+    return out
+
+
 def needs_deep(video: dict | None) -> bool:
     """10-bit or more, or any HDR sign: worth reading the first frames."""
     if not video:
@@ -87,18 +173,39 @@ def needs_deep(video: dict | None) -> bool:
 
 
 async def add_deep(video: dict, local: str) -> None:
+    """ffprobe's look at the first frames, then dovi_tool and hdr10plus_tool where they apply.
+    The tools' answer wins over ffprobe's where both say something (HDR10+)."""
     deep = await deep_hdr(local)
     video["deep"] = deep
-    if deep.get("read"):
-        video["hdr10plus"] = bool(deep.get("hdr10plus"))
-        video.pop("dynamic_range", None)        # decided again with what the frames showed
-        video.pop("hdr", None)
+    if not deep.get("read"):
+        return
+    try:
+        deep.update(await hdr_tools(local, video))
+    except Exception as e:  # noqa: BLE001 - the tools are extra; ffprobe's reading still counts
+        deep["tools_error"] = str(e)[:200]
+    if "hdr10plus_tool" in deep:
+        deep["hdr10plus"] = bool(deep["hdr10plus_tool"].get("present"))
+    video["hdr10plus"] = bool(deep.get("hdr10plus"))
+    video.pop("dynamic_range", None)        # decided again with what the frames and tools showed
+    video.pop("hdr", None)
+
+
+def _needs_reading(v: dict) -> bool:
+    """Not read yet, or read before dovi_tool/hdr10plus_tool were there while they would add something."""
+    deep = v.get("deep") or {}
+    if not deep.get("read"):
+        return True
+    if v.get("codec") != "hevc" or "tools_read" in deep:
+        return False
+    hdrish = v.get("dv_profile") is not None or deep.get("dv_rpu") or deep.get("mastering") \
+        or (v.get("color_transfer") or deep.get("transfer")) == "smpte2084"
+    return bool(hdrish and (_tool("dovi_tool") or _tool("hdr10plus_tool")))
 
 
 async def read_hdr_details(job) -> str:
     """Files read before the HDR details were: read the first frames of each 10-bit/HDR file."""
     rows = [r for r in await db.fetchall("SELECT * FROM media_file WHERE probe_status='ok' AND local_path IS NOT NULL")
-            if (v := json.loads(r["video"] or "{}")) and needs_deep(v) and not (v.get("deep") or {}).get("read")]
+            if (v := json.loads(r["video"] or "{}")) and needs_deep(v) and _needs_reading(v)]
     await job.set_total(len(rows))
     found: dict[str, int] = {}
     failed = 0
@@ -132,7 +239,12 @@ def hdr_formats(video: dict) -> list[str]:
     out = []
     if video.get("dv_profile") is not None or deep.get("dv_rpu"):
         p, c = video.get("dv_profile"), video.get("dv_compat")
-        out.append("Dolby Vision" if p is None else f"Dolby Vision {p}" + (f".{c}" if c not in (None, 0) else ""))
+        dv = deep.get("dovi") or {}
+        p = p if p is not None else dv.get("profile")
+        label = "Dolby Vision" if p is None else f"Dolby Vision {p}" + (f".{c}" if c not in (None, 0) else "")
+        if dv.get("el"):
+            label += f" {dv['el']}"
+        out.append(label)
     if deep.get("hdr10plus"):
         out.append("HDR10+")
     pq = (video.get("color_transfer") or deep.get("transfer")) == "smpte2084"

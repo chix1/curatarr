@@ -119,7 +119,15 @@ export default function MediaInfo({ file, languages, itemId }: { file: any; lang
           <KV items={[
             ['Dynamic range', v.dynamic_range],
             ...(v.hdr_formats?.length ? [['HDR formats', v.hdr_formats.join(' · ')] as [string, ReactNode]] : []),
-            ...(dv ? [['Dolby Vision', `${dv}${v.dv_profile === 5 ? ' – plays only on Dolby Vision devices' : v.dv_profile === 7 ? ' – Blu-ray dual layer; most players use only the HDR10 base' : ''}`] as [string, ReactNode]] : []),
+            ...(dv || v.deep?.dovi?.profile != null ? [['Dolby Vision', [
+              dv ?? `Profile ${v.deep.dovi.profile}`,
+              v.deep?.dovi?.el ? `${v.deep.dovi.el} enhancement layer` : null,
+              v.deep?.dovi?.cm_version ? `CM ${v.deep.dovi.cm_version}` : null,
+              (v.dv_profile ?? v.deep?.dovi?.profile) === 5 ? 'plays only on Dolby Vision devices' : null,
+              (v.dv_profile ?? v.deep?.dovi?.profile) === 7 ? (v.deep?.dovi?.el === 'FEL' ? 'full enhancement layer: most players use only the HDR10 base' : 'Blu-ray dual layer') : null,
+              v.deep?.dv_rpu && v.dv_profile == null ? 'RPU in the stream but not signalled in the container' : null,
+            ].filter(Boolean).join(' · ')] as [string, ReactNode]] : []),
+            ...(v.deep?.hdr10plus_tool?.present ? [['HDR10+', `present${v.deep.hdr10plus_tool.profile ? `, profile ${v.deep.hdr10plus_tool.profile}` : ''} (hdr10plus_tool)`] as [string, ReactNode]] : []),
             ...(v.deep?.mastering ? [['Mastering display', `${Math.round(v.deep.mastering.max_luminance ?? 0)} nits peak, ${v.deep.mastering.min_luminance ?? '?'} min`] as [string, ReactNode]] : []),
             ...(v.deep?.light ? [['Light level', `MaxCLL ${v.deep.light.max_cll} · MaxFALL ${v.deep.light.max_fall}`] as [string, ReactNode]] : []),
             ...(v.deep && !v.deep.read ? [['HDR details', <span className="text-amber-300">couldn't be read ({v.deep.error})</span>] as [string, ReactNode]] : []),
