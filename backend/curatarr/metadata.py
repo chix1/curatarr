@@ -167,33 +167,35 @@ def _id_queries(kind: str, ids: dict) -> list[str]:
 
 
 async def match_to_arr(item_id: int, ids: dict, follow: bool = True) -> dict:
-    """Match the Plex item to the title Radarr/Sonarr has: search Plex by the Arr's ids and take a
-    result only when Plex is sure (score 90+) and the year agrees. ids: tmdb, imdb, tvdb, title, year."""
+    """Match the Plex item to the title Radarr/Sonarr has: search Plex by the Arr's id ("tmdb-…",
+    "imdb-…", "tvdb-…") and take what Plex finds for that id. The id is the identity, so the year
+    doesn't have to agree (Plex and Radarr often differ by a year); afterwards Curatarr checks that
+    Plex really carries the id. ids: tmdb, imdb, tvdb, title, year."""
     item, plex = await _item(item_id)
-    pick, query = None, None
+    pick, query, seen = None, None, []
     for q in _id_queries(item["kind"], ids):
         try:
             found = await plex.matches(item["plex_key"], title=q)
         except ServiceError:
             continue
-        for r in found:
-            year_ok = not ids.get("year") or not r.get("year") or abs(int(r["year"]) - int(ids["year"])) <= 1
-            if (r.get("score") or 0) >= 90 and year_ok:
-                pick, query = r, q
-                break
-        if pick:
+        seen.append(f"{q}: {len(found)}")
+        # A search by id gives one sure hit. A list of suggestions means Plex fell back to a title search.
+        sure = [r for r in found if (r.get("score") or 0) >= 100] or (found if len(found) == 1 else [])
+        if sure:
+            pick, query = sure[0], q
             break
     if not pick:
-        raise LookupError(f"Plex found no sure match for {ids.get('title') or item['title']} "
-                          f"({', '.join(_id_queries(item['kind'], ids)) or 'no ids'}); use Search to pick by hand")
+        raise LookupError(f"Plex found nothing for {ids.get('title') or item['title']} by id "
+                          f"({', '.join(seen) or ', '.join(_id_queries(item['kind'], ids)) or 'no ids'}); use Search to pick by hand")
+    before = {"guid": item.get("plex_guid"), "title": item["title"], "year": item["year"]}
     await plex.fix_match(item["plex_key"], pick["guid"], pick.get("name"), pick.get("year"), item_id=item_id,
                          describe=f"Plex: match “{item['title']}” to “{pick.get('name')}” ({pick.get('year') or '?'}) by {query}")
     if follow:
-        asyncio.create_task(_verify_match(item_id, item["plex_key"], ids, relink=True))
-    return {"ok": True, "name": pick.get("name"), "year": pick.get("year"), "by": query}
+        asyncio.create_task(_verify_match(item_id, item["plex_key"], ids, relink=True, before=before))
+    return {"ok": True, "name": pick.get("name"), "year": pick.get("year"), "by": query, "before": before}
 
 
-async def _verify_match(item_id: int, plex_key: str, ids: dict, relink: bool) -> bool:
+async def _verify_match(item_id: int, plex_key: str, ids: dict, relink: bool, before: dict | None = None) -> bool:
     """After Plex has refreshed: does the item now carry the Arr's id?"""
     for delay in (5, 20):
         await asyncio.sleep(delay)
@@ -207,10 +209,29 @@ async def _verify_match(item_id: int, plex_key: str, ids: dict, relink: bool) ->
                          (f"Plex matched “{after['title']}” but it carries {key.upper()} {after[f'{key}_id'] or '–'}, "
                           f"not {ids.get(key)}; check it with Search"),
                          level="success" if ok else "warning", item_id=item_id)
+    if not ok:
+        await undo_match(item_id, plex_key, before)
     if relink:
         from . import jobs
         await jobs.start("link", "Link Radarr/Sonarr", library.link_job)
     return ok
+
+
+async def undo_match(item_id: int, plex_key: str, before: dict | None) -> None:
+    """Put the previous match back when Plex didn't end up with the Arr's id."""
+    if not before or not before.get("guid") or not str(before["guid"]).startswith("plex://"):
+        return
+    _, plex = await _item(item_id)
+    try:
+        await plex.fix_match(plex_key, before["guid"], before.get("title"), before.get("year"), item_id=item_id,
+                             describe=f"Plex: put the previous match “{before.get('title')}” back")
+        await events.log("plex", f"Put the previous match “{before.get('title')}” back, since the new one didn't carry the right id",
+                         level="warning", item_id=item_id)
+        for delay in (5, 15):
+            await asyncio.sleep(delay)
+            await library.refresh_plex_item(plex_key)
+    except ServiceError as e:
+        await events.log("plex", f"Couldn't put the previous match back: {e}", level="error", item_id=item_id)
 
 
 async def apply_match(item_id: int, guid: str, name: str, year=None) -> dict:

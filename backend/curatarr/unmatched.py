@@ -210,8 +210,8 @@ async def fix_all_wrong(job, kind: str) -> str:
         a = f["arr"]
         ids = {"tmdb": a["tmdb"], "imdb": a["imdb"], "tvdb": a["tvdb"], "title": a["title"], "year": a["year"]}
         try:
-            await metadata.match_to_arr(f["plex"]["id"], ids, follow=False)
-            sent.append((f["plex"]["id"], f["plex"]["key"], ids))
+            res = await metadata.match_to_arr(f["plex"]["id"], ids, follow=False)
+            sent.append((f["plex"]["id"], f["plex"]["key"], ids, res.get("before")))
         except Exception as e:  # noqa: BLE001
             failed += 1
             await job.log("plex", f"{a['title']}: {e}", level="warning", item_id=f["plex"]["id"])
@@ -220,7 +220,7 @@ async def fix_all_wrong(job, kind: str) -> str:
     if sent:
         await job.message("waiting for Plex to fetch the new metadata")
         await asyncio.sleep(20)
-        for item_id, key, ids in sent:
+        for item_id, key, ids, before in sent:
             await library.refresh_plex_item(key)
             after = await db.fetchone("SELECT tmdb_id, tvdb_id FROM item WHERE id=?", (item_id,))
             k = "tmdb" if kind == "movie" else "tvdb"
@@ -228,6 +228,8 @@ async def fix_all_wrong(job, kind: str) -> str:
                 done += 1
             else:
                 failed += 1
-                await job.log("plex", f"{ids['title']}: Plex didn't take the new match yet; check it with Search", level="warning", item_id=item_id)
+                await job.log("plex", f"{ids['title']}: Plex didn't end up with {k.upper()} {ids.get(k)}; the previous match is put back. "
+                              "Check it with Search", level="warning", item_id=item_id)
+                await metadata.undo_match(item_id, key, before)
         await library.link_job(job)
     return f"Matched {done} of {len(todo)} to {'Radarr' if kind == 'movie' else 'Sonarr'}" + (f", {failed} need a look" if failed else "")

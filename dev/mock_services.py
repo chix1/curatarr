@@ -382,10 +382,13 @@ def edit(key: str, request: Request):
 
 @plex.get("/library/metadata/{key}/matches")
 def matches(key: str, title: str = "", year: str = ""):
-    by_id = {"tmdb-438631": "2021", "imdb-tt1160419": "2021", "tmdb-841": "1984", "imdb-tt0087182": "1984"}
+    by_id = {"tmdb-438631": "2021", "imdb-tt1160419": "2021", "tmdb-841": "1984", "imdb-tt0087182": "1984",
+             "tmdb-111": "1984"}   # tmdb-111: a sure hit that turns out to carry another id (for the put-back test)
     if title in by_id:   # Plex's "tmdb-…" / "imdb-…" search: one sure result
         y = by_id[title]
         return {"MediaContainer": {"SearchResult": [{"guid": f"plex://movie/dune-{y}", "name": "Dune", "year": int(y), "score": 100}]}}
+    if title.startswith(("tmdb-", "imdb-", "tvdb-")):
+        return {"MediaContainer": {"SearchResult": []}}
     return {"MediaContainer": {"SearchResult": [
         {"guid": "plex://movie/dune-1984", "name": "Dune", "year": 1984, "score": 100, "summary": "Lynch's Dune."},
         {"guid": "plex://movie/dune-2021", "name": "Dune", "year": 2021, "score": 92, "summary": "Villeneuve's Dune."},

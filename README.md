@@ -59,8 +59,9 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
 
 - [x] **Unmatched**: Plex compared with Radarr/Sonarr and the disk by id and by file; wrong matches,
   merged files, unmatched titles, downloads missing in Plex, unmanaged folders, duplicates. "Match to
-  Radarr/Sonarr" searches Plex by the Arr's TMDB/IMDb/TVDB id, takes only a sure result with the right year and
-  checks afterwards that Plex carries the id; "Match all" does it for every wrong match
+  Radarr/Sonarr" searches Plex by the Arr's TMDB/IMDb/TVDB id and takes Plex's sure hit for that id, whatever year
+  Plex gives it; afterwards it checks that Plex carries the id and puts the previous match back if not. "Match all"
+  does it for every wrong match
 - [x] **Choose Plex libraries** to curate; left-out libraries are still used to avoid false "missing"
 - [x] **1. Foundation**: Docker, connections, Plex import, Radarr/Sonarr linking, ffprobe scan, library grid,
   detail pages, live activity log
