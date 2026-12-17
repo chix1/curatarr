@@ -864,13 +864,19 @@ async def shrink_action(file_id: int, action: str):
     return await _guarded(fn(file_id))
 
 
+@router.post("/shrink/test/{test_id}/use")
+async def shrink_use_test(test_id: int):
+    from . import shrink
+    return await _guarded(shrink.use_test(test_id))
+
+
 @router.get("/shrink/{file_id}/clip/{which}")
-async def shrink_clip(file_id: int, which: str):
+async def shrink_clip(file_id: int, which: str, test: int | None = None):
     from fastapi.responses import FileResponse
     from . import shrink
     if not re.fullmatch(r"(orig|av1)[0-2]?", which):
         raise HTTPException(404, "No such clip")
-    p = shrink.clip_dir(file_id) / f"{which}.mp4"
+    p = shrink.clip_dir(file_id, test) / f"{which}.mp4"
     if not p.exists():
         raise HTTPException(404, "No clip – test the title again")
     return FileResponse(p, media_type="video/mp4")
@@ -894,12 +900,18 @@ async def shrink_test_now(item_id: int, body: dict | None = Body(None)):
     season = (body or {}).get("season")
     file_ids = (body or {}).get("file_ids")
     drop = bool((body or {}).get("drop_dynamic"))
+    override = (body or {}).get("settings") or None
+    if override:
+        try:
+            shrink.test_settings(await shrink.settings(), override)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(422, str(exc))
     ok, why = await shrink.ready()
     if not ok:
         raise HTTPException(409, why)
     it = await db.fetchone("SELECT title FROM item WHERE id=?", (item_id,))
-    return {"job_id": await jobs.start(f"shrink-test:{item_id}:{season}:{file_ids}:{drop}", f"Test shrinking “{(it or {}).get('title')}”",
-                                       lambda job: shrink.test_now(job, item_id, season, file_ids, drop), item_id=item_id)}
+    return {"job_id": await jobs.start(f"shrink-test:{item_id}:{season}:{file_ids}:{drop}:{json.dumps(override, sort_keys=True)}", f"Test shrinking “{(it or {}).get('title')}”",
+                                       lambda job: shrink.test_now(job, item_id, season, file_ids, drop, override), item_id=item_id)}
 
 
 @router.get("/items/{item_id}/shrink")

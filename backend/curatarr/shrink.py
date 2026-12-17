@@ -47,6 +47,24 @@ CREATE TABLE IF NOT EXISTS shrink_state (
     orig_path   TEXT,                -- the kept original while it's kept
     updated_at  TEXT
 );
+CREATE TABLE IF NOT EXISTS shrink_test (
+    id          INTEGER PRIMARY KEY,
+    file_id     INTEGER NOT NULL,
+    version     TEXT,                -- size:mtime of the file it was tested on
+    at          TEXT NOT NULL,
+    settings    TEXT NOT NULL,       -- JSON: encoder, preset, vmaf, min_saving_pct, accuracy
+    ok          INTEGER NOT NULL,
+    crf         REAL,
+    vmaf        REAL,
+    new_size    INTEGER,
+    percent     REAL,
+    encode_seconds REAL,             -- ab-av1's prediction for the whole file
+    test_seconds REAL,
+    attempts    TEXT,
+    drop_dynamic INTEGER,
+    note        TEXT
+);
+CREATE INDEX IF NOT EXISTS shrink_test_file ON shrink_test(file_id);
 CREATE TABLE IF NOT EXISTS shrink_pref (
     item_id     INTEGER NOT NULL,
     season      INTEGER NOT NULL DEFAULT -1,
@@ -62,7 +80,7 @@ MIN_BPP = {"h264": 0.06, "hevc": 0.045, "mpeg2video": 0.0, "vc1": 0.0, "mpeg4": 
 SAMPLE_S = 20
 
 
-STAT_COLS = {"drop_dynamic": "INTEGER", "encoder": "TEXT", "attempts": "TEXT", "test_seconds": "REAL", "encode_seconds": "REAL",
+STAT_COLS = {"test_id": "INTEGER", "settings": "TEXT", "drop_dynamic": "INTEGER", "encoder": "TEXT", "attempts": "TEXT", "test_seconds": "REAL", "encode_seconds": "REAL",
              "started_at": "TEXT", "done_at": "TEXT", "before": "TEXT", "after": "TEXT"}
 
 
@@ -252,12 +270,39 @@ def ab_av1() -> str | None:
     return shutil.which("ab-av1", path=os.environ.get("CURATARR_BIN", "") + os.pathsep + os.environ.get("PATH", ""))
 
 
+QSV_PRESETS = ("veryslow", "slower", "slow", "medium", "fast", "faster", "veryfast")
+ACCURACY = {   # how many samples ab-av1 encodes and measures for each CRF it tries
+    "quick": ["--samples", "4", "--sample-duration", "10s"],
+    "normal": [],                                   # ab-av1's default: one 20 s sample per 12 minutes
+    "thorough": ["--sample-every", "6m"],           # one 20 s sample per 6 minutes
+}
+
+
+def test_settings(cfg: dict, override: dict | None = None) -> dict:
+    """The settings one test (and the encode that follows it) uses: the general ones, with any you chose
+    in the test panel. Checked here, so a bad value never reaches ab-av1."""
+    o = override or {}
+    enc = o.get("encoder", cfg.get("encoder", "libsvtav1"))
+    if enc not in ENCODERS:
+        raise ValueError("Unknown encoder")
+    if enc == "av1_qsv":
+        preset = o.get("preset") if o.get("preset") in QSV_PRESETS else None      # None: the GPU's own default
+    else:
+        raw = o.get("preset", cfg.get("preset", 6))
+        preset = max(2, min(12, int(raw))) if str(raw).isdigit() else int(cfg.get("preset", 6))
+    acc = o.get("accuracy", "normal")
+    if acc not in ACCURACY:
+        raise ValueError("Unknown accuracy")
+    return {"encoder": enc, "preset": preset, "vmaf": max(90.0, min(99.0, float(o.get("vmaf", cfg.get("vmaf", 95))))),
+            "min_saving_pct": max(5, min(80, int(o.get("min_saving_pct", cfg.get("min_saving_pct", 25))))), "accuracy": acc}
+
+
 def _enc_args(cfg: dict) -> list[str]:
     """ab-av1's encoder options. With Quick Sync ab-av1 itself maps the CRF to -global_quality and turns on
-    look-ahead; the GPU's own default preset is used. With SVT-AV1: Curatarr's preset (6)."""
+    look-ahead; with no preset chosen the GPU's own default is used."""
     if cfg.get("encoder") == "av1_qsv":
-        return ["-e", "av1_qsv", "--pix-format", "yuv420p10le"]
-    return ["--preset", str(int(cfg["preset"])), "--pix-format", "yuv420p10le"]
+        return ["-e", "av1_qsv", *(["--preset", str(cfg["preset"])] if cfg.get("preset") else []), "--pix-format", "yuv420p10le"]
+    return ["--preset", str(int(cfg.get("preset") or 6)), "--pix-format", "yuv420p10le"]
 
 
 def hdr_plan(v: dict, cfg: dict, drop_dynamic: bool = False) -> dict:
@@ -311,15 +356,16 @@ def _hdr_ok(v: dict, cfg: dict, drop_dynamic: bool = False) -> bool:
 CLIP_S = 20
 
 
-def clip_dir(file_id: int) -> Path:
-    return Path(os.environ.get("CURATARR_CONFIG", "/config")) / "cache" / "shrink" / str(int(file_id))
+def clip_dir(file_id: int, test_id: int | None = None) -> Path:
+    d = Path(os.environ.get("CURATARR_CONFIG", "/config")) / "cache" / "shrink" / str(int(file_id))
+    return d / f"t{int(test_id)}" if test_id else d
 
 
-async def make_clip(f: dict, crf: float, cfg: dict, prog=None) -> int:
+async def make_clip(f: dict, crf: float, cfg: dict, prog=None, test_id: int | None = None) -> int:
     """Three 20-second stretches (a quarter, half and three quarters in): each as the original (copied, not
     re-encoded) and as ab-av1 encodes it at the CRF the test found – the same frames, to compare in the
     browser. Returns how many were made."""
-    d = clip_dir(f["id"])
+    d = clip_dir(f["id"], test_id)
     shutil.rmtree(d, ignore_errors=True)
     d.mkdir(parents=True, exist_ok=True)
     dur = float(f.get("duration") or 0)
@@ -425,7 +471,7 @@ async def test(f: dict, cfg: dict, tmpdir: Path, job=None, prog=None) -> dict:
     """ab-av1 crf-search: {ok, crf, quality, new_size, seconds, attempts, note}. Progress: each sample
     encoded and measured, and each CRF tried with its VMAF and size, as ab-av1 reports them."""
     enc = ENCODERS.get(cfg.get("encoder"), "CPU")
-    args = [ab_av1(), "crf-search", "-i", f["local_path"], *_enc_args(cfg),
+    args = [ab_av1(), "crf-search", "-i", f["local_path"], *_enc_args(cfg), *ACCURACY.get(cfg.get("accuracy", "normal"), []),
             "--min-vmaf", str(float(cfg["vmaf"])), "--max-encoded-percent", str(100 - int(cfg["min_saving_pct"])),
             "--temp-dir", str(tmpdir), "--cache", "false", "--stdout-format", "json"]
     state = {"done": None, "fail": None, "last": None, "attempts": []}
@@ -566,9 +612,11 @@ async def encode(f: dict, job=None, prog=None) -> str:
     v = json.loads(f["video"] or "{}")
     state = await db.fetchone("SELECT * FROM shrink_state WHERE file_id=?", (f["id"],))
     crf = (state or {}).get("crf")
-    if cfg.get("encoder") == "av1_qsv":
+    # The settings of the test that found this CRF: same encoder and preset, or the CRF wouldn't mean the same.
+    tset = json.loads(state["settings"]) if state and state.get("settings") else test_settings(cfg, {"encoder": (state or {}).get("encoder") or cfg["encoder"]})
+    if tset["encoder"] == "av1_qsv":
         await gpu_status()
-    plan = hdr_plan(v, cfg, bool((state or {}).get("drop_dynamic")))
+    plan = hdr_plan(v, tset, bool((state or {}).get("drop_dynamic")))
     if not plan["ok"]:
         raise ValueError(plan["why"] or "Dolby Vision / HDR10+: test it with “without Dolby Vision / HDR10+” first")
     ok, why = await ready()
@@ -576,14 +624,10 @@ async def encode(f: dict, job=None, prog=None) -> str:
         raise RuntimeError(why)
     if not crf:
         raise ValueError("Test it first")
-    tested_with = (json.loads(state["quality"] or "{}") or {}).get("encoder", "libsvtav1") if state else "libsvtav1"
-    if tested_with != cfg.get("encoder", "libsvtav1"):
-        raise ValueError(f"Tested with {ENCODERS.get(tested_with, tested_with)}, but the encoder is now "
-                         f"{ENCODERS.get(cfg.get('encoder'), cfg.get('encoder'))}: test it again")
     tmp = path.with_name(f".{path.stem}.curatarr-av1.mkv")
-    enc = ENCODERS.get(cfg.get("encoder"), "CPU")
+    enc = ENCODERS.get(tset["encoder"], "CPU")
     started_at, t0 = _now(), time.monotonic()
-    await _save(f, "encoding", crf=crf, old_size=st.st_size, encoder=cfg.get("encoder"), started_at=started_at)
+    await _save(f, "encoding", crf=crf, old_size=st.st_size, encoder=tset["encoder"], started_at=started_at)
     prog = prog or Progress(job, name=path.name)
     await prog(0, f"encoding the picture to AV1 at CRF {crf:g} ({enc})", step=True)
 
@@ -593,7 +637,7 @@ async def encode(f: dict, job=None, prog=None) -> str:
             await prog(int(m.group(1)) / 100 * 0.94, f"encoding: {m.group(1)} % · {m.group(2)} fps · about {m.group(3)} left ({enc})")
 
     # Same encoder settings ab-av1 used for the samples; attachments (fonts) copied along with audio and subtitles.
-    code, err = await _run_live([ab_av1(), "encode", "-i", str(path), "-o", str(tmp), "--crf", str(crf), *_enc_args(cfg),
+    code, err = await _run_live([ab_av1(), "encode", "-i", str(path), "-o", str(tmp), "--crf", str(crf), *_enc_args(tset),
                                  "--enc", "c:t=copy"], line)
     enc_secs = time.monotonic() - t0
     try:
@@ -725,17 +769,21 @@ async def _night(job, cfg_curate: dict) -> str | None:
             if job:
                 await job.checkpoint()
                 await job.message(f"{Path(f['plex_path']).name}: ab-av1 searches the best CRF on samples")
-            res = await test(f, cfg, Path(td), job, Progress(job, name=Path(f["plex_path"]).name))
+            tset = test_settings(cfg)
+            res = await test(f, {**cfg, **tset}, Path(td), job, Progress(job, name=Path(f["plex_path"]).name))
             tested += 1
+            if res["ok"] and (f["size"] or 1) - res["new_size"] < (f["size"] or 0) * cfg["min_saving_pct"] / 100:
+                res = {**res, "ok": False, "note": f"would save less than {cfg['min_saving_pct']} %"}
+            test_id = await record_test(f, tset, res, False)
             if not res["ok"] or (f["size"] or 1) - res["new_size"] < (f["size"] or 0) * cfg["min_saving_pct"] / 100:
                 note = res.get("note") or f"would save less than {cfg['min_saving_pct']} %"
                 await _save(f, "unsuitable", note=note, crf=res.get("crf"), quality=json.dumps(res.get("quality")))
                 continue
-            await make_clip(f, res["crf"], cfg)
+            await make_clip(f, res["crf"], {**cfg, **tset}, None, test_id)
             status = "approved" if cfg["auto"] else "tested"
             await _save(f, status, crf=res["crf"], quality=json.dumps(res["quality"]), old_size=f["size"], new_size=res["new_size"],
                         fps=res.get("seconds"), attempts=json.dumps(res.get("attempts") or []), test_seconds=res.get("test_seconds"),
-                        encoder=cfg.get("encoder"))
+                        encoder=tset["encoder"], test_id=test_id, settings=json.dumps(tset))
             if status == "tested":
                 await _propose(f, res)
                 proposed += 1
@@ -794,16 +842,45 @@ async def overview() -> dict:
             "saved": (done.get("old") or 0) - (done.get("new") or 0)}
 
 
-def clips(file_id: int) -> list[dict]:
-    d = clip_dir(file_id)
+def clips(file_id: int, test_id: int | None = None) -> list[dict]:
+    d = clip_dir(file_id, test_id)
     out = []
     for i in range(3):
         meta = d / f"part{i}.json"
         if meta.exists() and (d / f"orig{i}.mp4").exists() and (d / f"av1{i}.mp4").exists():
             out.append({"part": i, **json.loads(meta.read_text())})
-    if not out and (d / "orig.mp4").exists() and (d / "av1.mp4").exists():      # clips from 0.33
+    if not out and not test_id and (d / "orig.mp4").exists() and (d / "av1.mp4").exists():      # clips from 0.33
         out.append({"part": -1, "at": None, "orig": (d / "orig.mp4").stat().st_size, "av1": (d / "av1.mp4").stat().st_size})
     return out
+
+
+async def record_test(f: dict, tset: dict, res: dict, drop: bool) -> int:
+    """Keep every test with the settings it used, so tests with different settings can be compared."""
+    q = res.get("quality") or {}
+    return await db.execute(
+        "INSERT INTO shrink_test (file_id, version, at, settings, ok, crf, vmaf, new_size, percent, encode_seconds, test_seconds, "
+        "attempts, drop_dynamic, note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (f["id"], _version(f), _now(), json.dumps(tset), int(bool(res.get("ok"))), res.get("crf"), q.get("mean"), res.get("new_size"),
+         res.get("percent"), res.get("seconds"), res.get("test_seconds"), json.dumps(res.get("attempts") or []), int(drop), res.get("note")))
+
+
+async def use_test(test_id: int) -> dict:
+    """Make a recorded test the one "Shrink" uses: its CRF, encoder and preset."""
+    t = await db.fetchone("SELECT * FROM shrink_test WHERE id=?", (test_id,))
+    if not t or not t["ok"]:
+        raise LookupError("Only a test that found a setting can be used")
+    f = await db.fetchone("SELECT * FROM media_file WHERE id=?", (t["file_id"],))
+    if not f or _version(f) != t["version"]:
+        raise ValueError("The file changed since this test; test it again")
+    st = await db.fetchone("SELECT status FROM shrink_state WHERE file_id=?", (t["file_id"],))
+    if st and st["status"] in ("encoding", "done"):
+        raise ValueError("Already shrunk or being shrunk")
+    tset = json.loads(t["settings"])
+    await _save(f, "tested", crf=t["crf"], test_id=t["id"], settings=t["settings"], encoder=tset["encoder"],
+                quality=json.dumps({"metric": "VMAF", "mean": t["vmaf"], "bar": tset["vmaf"], "encoder": tset["encoder"]}),
+                old_size=f["size"], new_size=t["new_size"], fps=t["encode_seconds"], attempts=t["attempts"],
+                test_seconds=t["test_seconds"], drop_dynamic=t["drop_dynamic"], note=None)
+    return {"ok": True}
 
 
 async def for_item(item_id: int) -> dict:
@@ -820,6 +897,11 @@ async def for_item(item_id: int) -> dict:
                              "ORDER BY i.season, i.episode, mf.id", (item_id, item_id))
     states = {r["file_id"]: r for r in await db.fetchall(
         f"SELECT * FROM shrink_state WHERE file_id IN ({','.join('?' * len(rows)) or 'NULL'})", [r["id"] for r in rows])}
+    tests: dict[int, list] = {}
+    for t in await db.fetchall(f"SELECT * FROM shrink_test WHERE file_id IN ({','.join('?' * len(rows)) or 'NULL'}) ORDER BY id DESC",
+                               [r["id"] for r in rows]):
+        if len(tests.setdefault(t["file_id"], [])) < 12:
+            tests[t["file_id"]].append(t)
     files, totals = [], {"files": 0, "size": 0, "tested": 0, "estimate_saving": 0, "done": 0, "saved": 0, "eligible": 0}
     for f in rows:
         v = json.loads(f["video"] or "{}")
@@ -852,7 +934,13 @@ async def for_item(item_id: int) -> dict:
             "test_seconds": st.get("test_seconds"), "encode_seconds": st.get("encode_seconds"), "encoder": st.get("encoder"),
             "before": json.loads(st.get("before") or "null"), "after": json.loads(st.get("after") or "null"),
             "done_at": st.get("done_at"), "can_undo": bool(st.get("orig_path")) and Path(st["orig_path"]).exists(),
-            "clips": clips(f["id"]),
+            "clips": clips(f["id"], st.get("test_id")) or (clips(f["id"]) if not st.get("test_id") else []),
+            "test_id": st.get("test_id"), "settings": json.loads(st.get("settings") or "null"),
+            "tests": [{"id": t["id"], "at": t["at"], "settings": json.loads(t["settings"]), "ok": bool(t["ok"]), "crf": t["crf"],
+                       "vmaf": t["vmaf"], "new_size": t["new_size"], "percent": t["percent"], "encode_seconds": t["encode_seconds"],
+                       "test_seconds": t["test_seconds"], "note": t["note"], "drop_dynamic": bool(t["drop_dynamic"]),
+                       "current": t["version"] == _version(f), "clips": clips(f["id"], t["id"])}
+                      for t in tests.get(f["id"], [])],
         }
         files.append(entry)
         totals["files"] += 1
@@ -868,7 +956,7 @@ async def for_item(item_id: int) -> dict:
     return {"kind": it["kind"], "title": it["title"], "files": files, "totals": totals, "seasons": seasons,
             "mode": pref.get((item_id, -1)), "season_modes": {s: m for (i, s), m in pref.items() if i == item_id and s >= 0},
             "general": cfg["enabled"], "settings": {k: cfg[k] for k in ("encoder", "vmaf", "min_saving_pct", "preset", "keep_days")},
-            "gpu_hdr10": _gpu_cache.get("hdr10"),
+            "gpu_hdr10": _gpu_cache.get("hdr10"), "qsv_presets": list(QSV_PRESETS),
             "encoders": ENCODERS}
 
 
@@ -891,7 +979,7 @@ async def gpu_status(fresh: bool = False) -> dict:
 
 
 async def test_now(job, item_id: int, season: int | None = None, file_ids: list[int] | None = None,
-                   drop_dynamic: bool = False) -> str:
+                   drop_dynamic: bool = False, override: dict | None = None) -> str:
     """"Test": ab-av1 crf-search on the title's files (a series' episodes, or one season's), outside the
     night window, plus comparison clips. Nothing in the library is changed."""
     import tempfile
@@ -901,15 +989,17 @@ async def test_now(job, item_id: int, season: int | None = None, file_ids: list[
         raise RuntimeError(why)
     await _turn(job)
     try:
-        return await _test_now(job, item_id, season, file_ids, drop_dynamic)
+        return await _test_now(job, item_id, season, file_ids, drop_dynamic, override)
     finally:
         _busy.release()
 
 
-async def _test_now(job, item_id: int, season, file_ids, drop_dynamic: bool = False) -> str:
+async def _test_now(job, item_id: int, season, file_ids, drop_dynamic: bool = False, override: dict | None = None) -> str:
     import tempfile
     from . import locks
-    cfg = await settings()
+    general = await settings()
+    cfg = {**general, **test_settings(general, override)}      # this test's encoder, preset, VMAF, saving, accuracy
+    tset = test_settings(general, override)
     if cfg.get("encoder") == "av1_qsv":
         await gpu_status()
     rows = await db.fetchall("SELECT mf.* FROM media_file mf JOIN item i ON i.id=mf.item_id WHERE (i.id=? OR i.parent_id=?) "
@@ -941,10 +1031,15 @@ async def _test_now(job, item_id: int, season, file_ids, drop_dynamic: bool = Fa
             sub = Progress(job, i, len(rows), name if len(rows) > 1 else "")
             sub_test = lambda fr, text, step=False: sub(fr * 0.8, text, step)   # the search: 80 % of this file's bar
             res = await test(f, cfg, Path(td), job, sub_test)
+            drop = bool(drop_dynamic and _hdr_kind(v) in ("dv", "hdr10plus"))
+            worth = res["ok"] and (f["size"] or 1) - res["new_size"] >= (f["size"] or 0) * cfg["min_saving_pct"] / 100
+            if res["ok"] and not worth:
+                res = {**res, "ok": False, "note": f"would save less than {cfg['min_saving_pct']} %"}
+            test_id = await record_test(f, tset, res, drop)
             common = {"attempts": json.dumps(res.get("attempts") or []), "test_seconds": res.get("test_seconds"),
-                      "encoder": cfg.get("encoder"), "drop_dynamic": int(bool(drop_dynamic and _hdr_kind(v) in ("dv", "hdr10plus")))}
-            if res["ok"] and (f["size"] or 1) - res["new_size"] >= (f["size"] or 0) * cfg["min_saving_pct"] / 100:
-                await make_clip(f, res["crf"], cfg, lambda fr, text, step=False: sub(0.8 + fr * 0.2, text, step))
+                      "encoder": cfg.get("encoder"), "drop_dynamic": int(drop), "test_id": test_id, "settings": json.dumps(tset)}
+            if worth:
+                await make_clip(f, res["crf"], cfg, lambda fr, text, step=False: sub(0.8 + fr * 0.2, text, step), test_id)
                 await _save(f, "tested", crf=res["crf"], quality=json.dumps(res["quality"]), old_size=f["size"],
                             new_size=res["new_size"], fps=res.get("seconds"), note=None, **common)
                 await _propose(f, res)

@@ -109,7 +109,11 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
   encodes and measures, each CRF tried with its VMAF and size, the encode's percentage, speed and time left, the
   checks and the swap), figures before / predicted / after (size, saving, codec, bitrate, GB per hour, VMAF, CRF,
   encode time), how ab-av1 searched, and three 20-second clips from the film to compare frame by frame with the
-  original. AV1 jobs run one at a time. With an Intel GPU (Arc and newer) passed to the container (`--device=/dev/dri`)
+  original – in fullscreen, with the line dragged in the picture, A to flip the whole picture between original and
+  AV1 on the same frame, and ←/→ to step frames. A test panel sets encoder, preset, minimum VMAF, minimum saving and
+  how thorough the test is (quick: 4 × 10 s, normal: ab-av1's default, thorough: one sample per 6 minutes), in plain
+  words. Every test is kept with its settings, results and clips, so tests can be compared; "Use this" picks the one
+  "Shrink" uses, and the encode always uses the settings of that test. AV1 jobs run one at a time. With an Intel GPU (Arc and newer) passed to the container (`--device=/dev/dri`)
   encoding can use Quick Sync (`av1_qsv`, ab-av1's own support); the image carries Intel's media driver and VPL runtime.
   Buttons always show; when a file can't be shrunk the reason is beside them. Dolby Vision 7 / 8.1 and HDR10+ keep
   their HDR10 picture and lose the dynamic metadata – only when you choose "Test as HDR10" for the file (never at
