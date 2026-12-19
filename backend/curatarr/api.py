@@ -2,12 +2,10 @@
 import asyncio
 import hashlib
 import json
-import re
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 
-from pathlib import Path
 from . import __version__, db, events, jobs, library, scanner
 from .clients import KINDS, ServiceError, client_for
 from .db import CONFIG_DIR
@@ -201,17 +199,6 @@ async def put_settings(body: dict = Body()):
             for k in ("window_start", "window_end"):
                 if k in value and not _re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(value[k])):
                     raise HTTPException(422, f"{k} must be HH:MM")
-        if key == "shrink":
-            value = {**(await db.get_setting("shrink") or {}), **value}
-            value["vmaf"] = max(90.0, min(99.0, float(value.get("vmaf", 95))))
-            if value.get("encoder") not in (None, "libsvtav1", "av1_qsv"):
-                raise HTTPException(422, "encoder must be libsvtav1 or av1_qsv")
-            value.pop("crf", None)
-            value.pop("ssim", None)
-            value["preset"] = max(2, min(12, int(value.get("preset", 6))))
-            value["keep_days"] = max(0, min(60, int(value.get("keep_days", 7))))
-            value["min_saving_pct"] = max(5, min(80, int(value.get("min_saving_pct", 25))))
-            value["tests_per_night"] = max(0, min(200, int(value.get("tests_per_night", 10))))
         if key == "curate" and "better_per_night" in value:
             value["better_per_night"] = max(0, min(200, int(value["better_per_night"])))
         if key == "log_retention_days":
@@ -840,91 +827,6 @@ async def dismiss_finding(body: dict = Body()):
     await db.execute("UPDATE title_finding SET dismissed=1 WHERE id=?", (int(body.get("id") or 0),))
     await db.commit()
     inbox.invalidate()
-    return {"ok": True}
-
-
-@router.get("/shrink")
-async def shrink_overview():
-    from . import shrink
-    return await shrink.overview()
-
-
-@router.post("/shrink/{file_id}/{action}")
-async def shrink_action(file_id: int, action: str):
-    from . import shrink
-    if action == "now":
-        f = await db.fetchone("SELECT plex_path, item_id FROM media_file WHERE id=?", (file_id,))
-        if not f:
-            raise HTTPException(404, "No such file")
-        return {"job_id": await jobs.start(f"shrink:{file_id}", f"Shrink “{Path(f['plex_path']).name}”",
-                                           lambda job: shrink.shrink_now(job, file_id), item_id=f["item_id"])}
-    fn = {"approve": shrink.approve, "cancel": shrink.cancel, "undo": shrink.undo}.get(action)
-    if not fn:
-        raise HTTPException(404, "Unknown action")
-    return await _guarded(fn(file_id))
-
-
-@router.post("/shrink/test/{test_id}/use")
-async def shrink_use_test(test_id: int):
-    from . import shrink
-    return await _guarded(shrink.use_test(test_id))
-
-
-@router.get("/shrink/{file_id}/clip/{which}")
-async def shrink_clip(file_id: int, which: str, test: int | None = None):
-    from fastapi.responses import FileResponse
-    from . import shrink
-    if not re.fullmatch(r"(orig|av1)[0-2]?", which):
-        raise HTTPException(404, "No such clip")
-    p = shrink.clip_dir(file_id, test) / f"{which}.mp4"
-    if not p.exists():
-        raise HTTPException(404, "No clip – test the title again")
-    return FileResponse(p, media_type="video/mp4")
-
-
-@router.post("/shrink/gpu-check")
-async def shrink_gpu_check():
-    from . import shrink
-    return await shrink.gpu_status(fresh=True)
-
-
-@router.get("/shrink/gpu")
-async def shrink_gpu():
-    from . import shrink
-    return await shrink.gpu_status()
-
-
-@router.post("/items/{item_id}/shrink/test")
-async def shrink_test_now(item_id: int, body: dict | None = Body(None)):
-    from . import shrink
-    season = (body or {}).get("season")
-    file_ids = (body or {}).get("file_ids")
-    drop = bool((body or {}).get("drop_dynamic"))
-    override = (body or {}).get("settings") or None
-    if override:
-        try:
-            shrink.test_settings(await shrink.settings(), override)
-        except (ValueError, TypeError) as exc:
-            raise HTTPException(422, str(exc))
-    ok, why = await shrink.ready()
-    if not ok:
-        raise HTTPException(409, why)
-    it = await db.fetchone("SELECT title FROM item WHERE id=?", (item_id,))
-    return {"job_id": await jobs.start(f"shrink-test:{item_id}:{season}:{file_ids}:{drop}:{json.dumps(override, sort_keys=True)}", f"Test shrinking “{(it or {}).get('title')}”",
-                                       lambda job: shrink.test_now(job, item_id, season, file_ids, drop, override), item_id=item_id)}
-
-
-@router.get("/items/{item_id}/shrink")
-async def shrink_item(item_id: int):
-    from . import shrink
-    return await _guarded(shrink.for_item(item_id))
-
-
-@router.put("/items/{item_id}/shrink")
-@router.post("/items/{item_id}/shrink")
-async def shrink_item_pref(item_id: int, body: dict = Body()):
-    from . import shrink
-    await shrink.set_pref(item_id, body.get("mode"), body.get("season"))
     return {"ok": True}
 
 

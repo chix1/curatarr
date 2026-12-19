@@ -159,12 +159,41 @@ async def set_pref(item_id: int, mode: str | None, season: int | None = None):
             await db.execute("UPDATE better_check SET found=NULL WHERE item_id=?", (i,))
 
 
-async def run(job, limit: int, everywhere: bool = True) -> str | None:
-    from . import shrink
-    scfg = await shrink.settings()
-    smaller = bool(scfg.get("smaller_releases"))
+# Large files worth asking for a smaller release of the same quality: older codecs at a high bitrate.
+LARGE_MIN_BPP = {"h264": 0.06, "hevc": 0.045, "mpeg2video": 0.0, "vc1": 0.0, "mpeg4": 0.0, "vp9": 0.05}
+
+
+def _dynamic_hdr(v: dict) -> bool:
+    """Dolby Vision, HDR10+ or HLG: a smaller release could well lose it, so such files aren't asked about."""
+    deep = v.get("deep") or {}
+    return (v.get("dv_profile") is not None or bool(deep.get("dv_rpu")) or bool(deep.get("hdr10plus"))
+            or bool((deep.get("hdr10plus_tool") or {}).get("present"))
+            or (v.get("color_transfer") or deep.get("transfer")) == "arib-std-b67")
+
+
+async def large_files() -> list[int]:
+    """Items whose file is large for what it is, biggest per hour first."""
+    from . import checks
+    rows = await db.fetchall("SELECT mf.*, i.id AS iid FROM media_file mf JOIN item i ON i.id=mf.item_id "
+                             "WHERE mf.probe_status='ok' AND i.kind IN ('movie','episode')")
+    out = []
+    for f in rows:
+        v = json.loads(f["video"] or "{}")
+        codec = v.get("codec")
+        dur = float(f.get("duration") or 0)
+        if not codec or codec == "av1" or dur < 300 or _dynamic_hdr(v):
+            continue
+        bpp = checks.bits_per_pixel(f, v, json.loads(f["audio"] or "[]"))
+        if bpp is None or bpp < LARGE_MIN_BPP.get(codec, 0.06):
+            continue
+        out.append(((f["size"] or 0) / (dur / 3600), f["iid"]))
+    return [i for _, i in sorted(out, reverse=True)]
+
+
+async def run(job, limit: int, everywhere: bool = True, smaller: bool = False) -> str | None:
     """Search the flagged titles that are due, up to `limit` searches in twelve hours. With the
-    general search off, only titles you switched on are searched; titles you switched off never are."""
+    general search off, only titles you switched on are searched; titles you switched off never are.
+    With `smaller`, large files are also asked about a release of the same quality at most 60 % of the size."""
     from . import locks
     pref = await prefs()
     if not everywhere and not smaller and "on" not in pref.values():
@@ -181,9 +210,9 @@ async def run(job, limit: int, everywhere: bool = True) -> str | None:
     big: set[int] = set()
     if smaller:
         # Large files: ask for a release of the same quality at most 60 % of the size.
-        for f in await shrink.candidates({**scfg, "enabled": True}):
-            flagged.setdefault(f["item_id"], set()).add("size:large")
-            big.add(f["item_id"])
+        for item_id in await large_files():
+            flagged.setdefault(item_id, set()).add("size:large")
+            big.add(item_id)
     groups: dict[tuple, dict] = {}
     for item_id, reasons in flagged.items():
         if checked.get(item_id, "") >= due_before:

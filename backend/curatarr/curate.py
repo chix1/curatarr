@@ -45,7 +45,7 @@ STAGES = ["identify", "inspect", "subtitles", "tracks", "picture", "verify"]
 LABELS = {"identify": "Identify", "inspect": "Inspect", "subtitles": "Subtitles", "tracks": "Tracks",
           "picture": "Picture", "verify": "Verify"}
 DEFAULTS = {"enabled": False, "window_start": "01:00", "window_end": "07:00", "batch": 50,
-            "bazarr_search": True, "replace_damaged": False, "better_search": False, "better_per_night": 20}
+            "bazarr_search": True, "replace_damaged": False, "better_search": False, "better_per_night": 20, "smaller_search": False}
 
 
 def _now() -> str:
@@ -411,11 +411,8 @@ async def run(job: jobs.Job, only: list[int] | None = None) -> str:
     parts = [f"{n} {k.replace('_', ' ')}" for k, n in sorted(tally.items(), key=lambda x: -x[1])]
     if window and not only:
         from . import better
-        msg = await better.run(job, int(cfg.get("better_per_night", 20)), bool(cfg.get("better_search")))
-        if msg:
-            parts.append(msg)
-        from . import shrink
-        msg = await shrink.run(job, cfg)
+        msg = await better.run(job, int(cfg.get("better_per_night", 20)), bool(cfg.get("better_search")),
+                               bool(cfg.get("smaller_search")))
         if msg:
             parts.append(msg)
     return (f"Curate ({'night window' if window else 'outside the night window: light stages only'}): "

@@ -8,7 +8,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/chix1/curatarr/issues</Support>
   <Project>https://github.com/chix1/curatarr</Project>
-  <Overview>Curate your Plex library for forever storage: metadata, subtitles via Bazarr, file replacement via Radarr/Sonarr, AV1 with quality checks, posters via Posterizarr, and locking finished titles.</Overview>
+  <Overview>Curate your Plex library for forever storage: metadata, subtitles via Bazarr, file replacement via Radarr/Sonarr, posters via Posterizarr, and locking finished titles.</Overview>
   <Category>MediaApp:Video MediaServer:Video Tools:</Category>
   <WebUI>http://[IP]:[PORT:8611]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/chix1/curatarr/main/unraid/curatarr.xml</TemplateURL>

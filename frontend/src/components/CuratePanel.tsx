@@ -4,7 +4,7 @@ import { Moon, Play, Settings2, Sun } from 'lucide-react'
 import clsx from 'clsx'
 import { api } from '../lib/api'
 
-type Cfg = { enabled: boolean; window_start: string; window_end: string; batch: number; bazarr_search: boolean; replace_damaged: boolean; better_search: boolean; better_per_night: number }
+type Cfg = { enabled: boolean; window_start: string; window_end: string; batch: number; bazarr_search: boolean; replace_damaged: boolean; better_search: boolean; better_per_night: number; smaller_search?: boolean }
 type Overview = {
   total: number; seen: number; curated: number; in_window: boolean; settings: Cfg
   counts: Record<string, Record<'done' | 'waiting' | 'needs_you' | 'later' | 'failed', number>>
@@ -93,68 +93,14 @@ export function CuratePanel() {
               onBlur={(e) => Number(e.target.value) !== c.better_per_night && set({ better_per_night: Number(e.target.value) })}
               className="w-16 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-right text-zinc-100" />a night
           </label>
-          <ShrinkSettings />
+          <label className="flex items-center gap-2" title="Large files with an older codec at a high bitrate: Radarr/Sonarr are asked for a release of the same quality at most 60 % of the size, as a proposal under Fixes. Dolby Vision, HDR10+ and HLG files are left alone.">
+            <input type="checkbox" checked={!!c.smaller_search} onChange={(e) => set({ smaller_search: e.target.checked })} className="accent-amber-500" />Look for smaller releases
+          </label>
           {d.automation.enabled && d.automation.replaced_still_on.length === 0 && (
             <button onClick={() => takeover.mutate(true)} className="text-xs text-zinc-500 hover:text-zinc-300">Turn the separate automations back on</button>
           )}
         </div>
       )}
-    </div>
-  )
-}
-
-type ShrinkCfg = { enabled: boolean; auto: boolean; encoder: string; vmaf: number; preset: number; min_saving_pct: number; keep_days: number
-  include_locked: boolean; smaller_releases: boolean; tests_per_night: number }
-
-function ShrinkSettings() {
-  const qc = useQueryClient()
-  const q = useQuery({ queryKey: ['shrink'], queryFn: () => api<{ settings: ShrinkCfg; vmaf: boolean; ready: boolean; why_not?: string | null; saved: number; counts: Record<string, number> }>('/shrink') })
-  const save = useMutation({ mutationFn: (v: Partial<ShrinkCfg>) => api('/settings', { method: 'PUT', json: { shrink: v } }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['shrink'] }) })
-  const gpu = useMutation({ mutationFn: () => api<{ ok: boolean; message: string }>('/shrink/gpu-check', { method: 'POST' }) })
-  if (!q.data) return null
-  const c = q.data.settings
-  const num = (k: keyof ShrinkCfg, min: number, max: number, w = 'w-14') => (
-    <input type="number" min={min} max={max} defaultValue={c[k] as number} key={k + String(c[k])}
-      onBlur={(e) => Number(e.target.value) !== c[k] && save.mutate({ [k]: Number(e.target.value) })}
-      className={`${w} rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-right text-zinc-100`} />
-  )
-  return (
-    <div className="flex w-full flex-wrap items-center gap-x-6 gap-y-2 border-t border-zinc-800 pt-3">
-      <span className="text-zinc-300">Smaller files</span>
-      <label className="flex items-center gap-2" title="At night, ab-av1 searches each candidate for the AV1 setting that keeps VMAF on samples from across the film. What keeps its quality and saves enough is proposed under Fixes.">
-        <input type="checkbox" checked={c.enabled} onChange={(e) => save.mutate({ enabled: e.target.checked })} className="accent-amber-500" />Look for files to shrink (AV1)
-      </label>
-      <label className="flex items-center gap-2" title="Shrink without asking when the samples pass. Off: each one waits for “Shrink tonight” under Fixes.">
-        <input type="checkbox" checked={c.auto} onChange={(e) => save.mutate({ auto: e.target.checked })} className="accent-amber-500" />Shrink on its own
-      </label>
-      <label className="flex items-center gap-2" title="Ask Radarr/Sonarr for a release of the same quality at most 60 % of the size, as a proposal under Fixes">
-        <input type="checkbox" checked={c.smaller_releases} onChange={(e) => save.mutate({ smaller_releases: e.target.checked })} className="accent-amber-500" />Look for smaller releases
-      </label>
-      <label className="flex items-center gap-2" title="Only the picture is re-encoded; audio, subtitles and chapters are copied untouched. Off: titles locked as final are never touched.">
-        <input type="checkbox" checked={c.include_locked} onChange={(e) => save.mutate({ include_locked: e.target.checked })} className="accent-amber-500" />Also titles locked as final
-      </label>
-      <label className="flex items-center gap-2" title="The GPU is much faster; its files are usually somewhat bigger at the same VMAF. A title tested with one encoder must be tested again after switching.">Encoder
-        <select value={c.encoder} onChange={(e) => save.mutate({ encoder: e.target.value })}
-          className="rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-zinc-100">
-          <option value="libsvtav1">CPU (SVT-AV1)</option>
-          <option value="av1_qsv">Intel GPU (Quick Sync)</option>
-        </select>
-      </label>
-      {c.encoder === 'av1_qsv' && (
-        <span className="flex items-center gap-2">
-          <button onClick={() => gpu.mutate()} disabled={gpu.isPending} className="rounded-lg border border-zinc-700 px-2.5 py-1 text-xs hover:border-amber-500/60">
-            {gpu.isPending ? 'Checking…' : 'Check GPU'}</button>
-          {gpu.data && <span className={gpu.data.ok ? 'text-xs text-emerald-300' : 'text-xs text-red-300'}>{gpu.data.message}</span>}
-        </span>
-      )}
-      <label className="flex items-center gap-2" title="ab-av1 picks the highest CRF whose samples still reach this VMAF (95 is ab-av1's default)">Minimum VMAF {num('vmaf', 90, 99)}</label>
-      <label className="flex items-center gap-2">At least {num('min_saving_pct', 5, 80)} % smaller</label>
-      <label className="flex items-center gap-2">Test {num('tests_per_night', 0, 200)} a night</label>
-      <label className="flex items-center gap-2" title="The original stays beside the new file this long, for Undo">Keep originals {num('keep_days', 0, 60)} days</label>
-      <span className={q.data.ready ? 'text-xs text-zinc-500' : 'text-xs text-amber-300'}>
-        {q.data.ready ? 'ab-av1 with VMAF' : q.data.why_not}{q.data.saved > 0 ? ` · ${(q.data.saved / 1e9).toFixed(1)} GB saved so far` : ''}
-      </span>
     </div>
   )
 }

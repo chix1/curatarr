@@ -164,14 +164,31 @@ DEFAULT_SETTINGS = {
     "subtitle_trash_days": 30,
     "log_retention_days": 14,
     "cleanup_favourites": {"stars": 4.0, "tags": ["keep"]},
-    "shrink": {"enabled": False, "auto": False, "preset": 6, "min_saving_pct": 25, "vmaf": 95.0,
-               "tests_per_night": 10, "keep_days": 7, "include_locked": False, "smaller_releases": False},   # never queued by any Clean-up rule
     "curate": {"enabled": False, "window_start": "01:00", "window_end": "07:00", "batch": 50,
-               "bazarr_search": True, "replace_damaged": False, "better_search": False, "better_per_night": 20},          # Logs page: lines older than this are removed
+               "bazarr_search": True, "replace_damaged": False, "better_search": False, "better_per_night": 20, "smaller_search": False},          # Logs page: lines older than this are removed
     "subtitle_autofix": {"max_offset_s": 120.0, "max_ads": 10, "min_kept_pct": 60, "max_other_pct": 2, "use_audio": True, "batch": 200},         # removed subtitle files are kept in /config/trash this long
 }
 
 _db: aiosqlite.Connection | None = None
+
+
+async def _drop_shrink(conn: aiosqlite.Connection) -> None:
+    """AV1 shrinking was removed (0.37). Its proposals leave the Fixes page; "Look for smaller releases",
+    which lived in its settings, moves to Curate. Its tables stay, so originals it kept beside shrunk
+    files (name.curatarr-orig) can still be traced."""
+    await conn.execute("DELETE FROM title_finding WHERE code='size:shrink'")
+    cur = await conn.execute("SELECT value FROM setting WHERE key='shrink'")
+    row = await cur.fetchone()
+    if row:
+        old = json.loads(row[0] or "{}")
+        cur = await conn.execute("SELECT value FROM setting WHERE key='curate'")
+        cr = await cur.fetchone()
+        curate = json.loads(cr[0]) if cr and cr[0] else {}
+        if old.get("smaller_releases") and "smaller_search" not in curate:
+            curate["smaller_search"] = True
+            await conn.execute("INSERT INTO setting (key, value) VALUES ('curate', ?) "
+                               "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(curate),))
+        await conn.execute("DELETE FROM setting WHERE key='shrink'")
 _write_lock = asyncio.Lock()
 
 
@@ -210,9 +227,7 @@ async def connect() -> aiosqlite.Connection:
     await _db.executescript(better.SCHEMA)
     from . import watch
     await _db.executescript(watch.SCHEMA)
-    from . import shrink
-    await _db.executescript(shrink.SCHEMA)
-    await shrink.migrate(_db)
+    await _drop_shrink(_db)
     from . import metadata
     await _db.executescript(metadata.FILL_SCHEMA)
     await damaged.migrate(_db)

@@ -1,8 +1,12 @@
 # Curatarr
 
-Curate your Plex library for forever storage. Curatarr reads your whole library from Plex, links it to
+Curate your Plex library for forever storage. The goal: the metadata in every file is right, and every
+title has subtitles that exist and are correct. Curatarr reads your whole library from Plex, links it to
 Radarr and Sonarr, scans every file with ffprobe and shows what each title still needs: subtitles,
-a better file, an AV1 encode, a poster. Once a title is perfect you lock it so nothing replaces it.
+track and metadata fixes, a better file, a poster. Once a title is perfect you lock it so nothing replaces it.
+
+Curatarr never re-encodes video. Files are changed only by remuxing or by editing their headers
+(mkvtoolnix, ffmpeg stream copy), or replaced through Radarr/Sonarr.
 
 Curatarr doesn't reimplement what other programs already do well. It calls Bazarr, Radarr, Sonarr and
 Posterizarr through their APIs, and every call is shown in the activity log as it happens.
@@ -94,32 +98,9 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
   each movie, series or season can be set to "always" or "never" on its Replace tab. Nothing locked as final is
   ever upgraded or replaced by Curatarr – no proposal, no grab from Fixes or the Replace tab, no damaged-file
   replacement, and no season pack for a season with a locked episode – until it's unlocked
-- [x] **Smaller files** (off by default): done by **ab-av1** (alexheretic/ab-av1, in the image). `ab-av1 crf-search`
-  encodes samples from across the film and finds the highest CRF whose samples keep VMAF ≥ 95 (ab-av1's default) and
-  save at least 25 %; `ab-av1 encode` then encodes the whole file at that CRF – the picture only, audio, subtitles and
-  fonts copied. Curatarr picks candidates, runs it in the night window or when you press "Test now" / "Shrink now",
-  checks the new file (same length, same streams, smaller) before swapping it in, keeps the original a week for Undo,
-  and tells Radarr/Sonarr and Plex. The image ships ffmpeg 8.1 from BtbN/FFmpeg-Builds (the build ab-av1's own
-  Dockerfile uses) because ab-av1 needs VMAF; the image build fails if VMAF, SVT-AV1 or x265 is missing. HDR10 is kept
-  (signalling, mastering display and light levels, verified); Dolby Vision, HDR10+, HLG, files still shared with a
-  torrent and – unless allowed – titles locked as final are left alone. "Look for smaller releases" asks Radarr/Sonarr for the same quality at most 60 % of the size
-- [x] **AV1 page** (a tab on every movie, series and episode): Intel GPU status checked step by step (device in the
-  container, permission, Intel driver, a real AV1 test encode), the encoder in use, Test / Shrink now / Shrink
-  tonight / Undo per file and per season, a live progress bar that says what is happening (each sample ab-av1
-  encodes and measures, each CRF tried with its VMAF and size, the encode's percentage, speed and time left, the
-  checks and the swap), figures before / predicted / after (size, saving, codec, bitrate, GB per hour, VMAF, CRF,
-  encode time), how ab-av1 searched, and three 20-second clips from the film to compare frame by frame with the
-  original – in fullscreen, with the line dragged in the picture, A to flip the whole picture between original and
-  AV1 on the same frame, and ←/→ to step frames. A test panel sets encoder, preset, minimum VMAF, minimum saving and
-  how thorough the test is (quick: 4 × 10 s, normal: ab-av1's default, thorough: one sample per 6 minutes), in plain
-  words. Every test is kept with its settings, results and clips, so tests can be compared; "Use this" picks the one
-  "Shrink" uses, and the encode always uses the settings of that test. AV1 jobs run one at a time. With an Intel GPU (Arc and newer) passed to the container (`--device=/dev/dri`)
-  encoding can use Quick Sync (`av1_qsv`, ab-av1's own support); the image carries Intel's media driver and VPL runtime.
-  Buttons always show; when a file can't be shrunk the reason is beside them. Dolby Vision 7 / 8.1 and HDR10+ keep
-  their HDR10 picture and lose the dynamic metadata – only when you choose "Test as HDR10" for the file (never at
-  night); Dolby Vision 5 and 8.4 and HLG are never shrunk. Every HDR encode is checked to still be HDR10 (PQ), or it's
-  thrown away; mastering values missing from the stream are written into the MKV header. HDR10 on the GPU is allowed
-  once the GPU check has encoded an HDR10 test picture on your GPU and found PQ kept
+- [x] **Smaller releases** (Curate, off by default): large files with an older codec at a high bitrate are asked
+  about a release of the same quality at most 60 % of the size, as a proposal under Fixes. Dolby Vision, HDR10+ and
+  HLG files are left alone
 - [x] **Metadata gaps** (Curate, Identify): fields Plex has left empty – summary, year, release date, genres,
   studio, content rating – are filled from Radarr/Sonarr and locked; nothing with a value or a lock is changed.
   A title without a poster is listed under Fixes
@@ -239,8 +220,6 @@ has no log per file; to see its full log in Curatarr, also mount Muxarr's appdat
 - [ ] **3. Subtitles via Bazarr**: search and pick manually, download missing, sync, Bazarr mods for
   clean-up, a manual editor, and a sync check with the video
 - [ ] **4. Replace files**: Radarr/Sonarr interactive search inside Curatarr
-- [ ] **5. AV1**: quality test with ab-av1 (VMAF) and side-by-side comparison, then encode with SVT-AV1,
-  keeping HDR10+ and Dolby Vision
 - [ ] **6. Posters via Posterizarr**
 - [x] **7. Lock as final** (movie or episode): a checklist of what's done (file read, each language's subtitle
   approved, no extra files, no replaced embedded tracks, no open proposals), then unmonitor in Radarr
