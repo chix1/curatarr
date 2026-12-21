@@ -28,7 +28,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS muxarr_event (
     id            INTEGER PRIMARY KEY,
     at            TEXT NOT NULL,
-    event         TEXT NOT NULL,             -- Started | Completed | Failed | QueueFinished | Test
+    event         TEXT NOT NULL,             -- Started | Completed | Failed | Unneeded | QueueFinished | Test
     file_name     TEXT,
     file_path     TEXT,
     item_id       INTEGER,

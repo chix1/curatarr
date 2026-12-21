@@ -4,7 +4,7 @@ import { Moon, Play, Settings2, Sun } from 'lucide-react'
 import clsx from 'clsx'
 import { api } from '../lib/api'
 
-type Cfg = { enabled: boolean; window_start: string; window_end: string; batch: number; bazarr_search: boolean; replace_damaged: boolean; better_search: boolean; better_per_night: number; smaller_search?: boolean }
+type Cfg = { enabled: boolean; window_start: string; window_end: string; batch: number; bazarr_search: boolean; replace_damaged: boolean; better_search: boolean; better_per_night: number; smaller_search?: boolean; weaker_matches?: boolean; finish?: 'ask' | 'auto' }
 type Overview = {
   total: number; seen: number; curated: number; in_window: boolean; settings: Cfg
   counts: Record<string, Record<'done' | 'waiting' | 'needs_you' | 'later' | 'failed', number>>
@@ -38,19 +38,9 @@ export function CuratePanel() {
   return (
     <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 px-4 py-3">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
-        <span><span className="text-lg font-semibold text-emerald-300">{d.curated}</span><span className="text-zinc-400"> of {d.total} curated</span></span>
+        <span className="font-medium text-zinc-200">{d.automation.enabled ? 'Curate is on' : 'Curate is off'}</span>
         {busy > 0 && <span className="text-zinc-500" title="Waiting on a torrent, Muxarr or the night window">{busy} on the way</span>}
-        <div className="hidden flex-1 gap-1 md:flex" title="Titles through each stage: Identify · Inspect · Subtitles · Tracks · Picture · Verify">
-          {STAGES.map(([k, label, hint]) => {
-            const n = d.counts[k]; const all = Math.max(d.total, 1)
-            return (
-              <div key={k} className="flex-1" title={`${label}: ${hint}. ${n.done} done, ${n.waiting} waiting, ${n.later} for the night, ${n.needs_you + n.failed} need you`}>
-                <div className="h-1.5 overflow-hidden rounded-full bg-zinc-800"><div className="h-full bg-emerald-500/70" style={{ width: `${(100 * n.done) / all}%` }} /></div>
-                <div className="mt-0.5 text-[10px] text-zinc-500">{label}</div>
-              </div>
-            )
-          })}
-        </div>
+        <span className="flex-1" />
         <span className={clsx('inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs', d.in_window ? 'bg-indigo-500/15 text-indigo-200' : 'bg-zinc-800 text-zinc-400')}
           title={`Files are rewritten only between ${c.window_start} and ${c.window_end}`}>
           {d.in_window ? <Moon size={13} /> : <Sun size={13} />}{d.in_window ? 'Night window' : `Night ${c.window_start}–${c.window_end}`}
@@ -80,6 +70,15 @@ export function CuratePanel() {
           <label className="flex items-center gap-2">Titles per run
             <input type="number" min={1} max={2000} defaultValue={c.batch} key={'b' + c.batch} onBlur={(e) => Number(e.target.value) !== c.batch && set({ batch: Number(e.target.value) })}
               className="w-20 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-right text-zinc-100" />
+          </label>
+          <label className="flex items-center gap-2" title="What happens when both subtitles are in place and passed every check. A title with any remark always waits for you.">When both subtitles are checked
+            <select value={c.finish ?? 'ask'} onChange={(e) => set({ finish: e.target.value as 'ask' | 'auto' })} className="rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-zinc-100">
+              <option value="ask">wait for my OK</option>
+              <option value="auto">finish on its own</option>
+            </select>
+          </label>
+          <label className="flex items-center gap-2" title="When Bazarr has nothing above its minimum score, up to three weaker matches are downloaded and measured against the film's own subtitle. Only one that lines up with it is kept.">
+            <input type="checkbox" checked={c.weaker_matches ?? true} onChange={(e) => set({ weaker_matches: e.target.checked })} className="accent-amber-500" />Try weaker matches
           </label>
           <label className="flex items-center gap-2" title="A missing Swedish or English subtitle is searched in Bazarr, at most once a week per title">
             <input type="checkbox" checked={c.bazarr_search} onChange={(e) => set({ bazarr_search: e.target.checked })} className="accent-amber-500" />Search Bazarr for missing subtitles

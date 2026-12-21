@@ -199,6 +199,8 @@ async def put_settings(body: dict = Body()):
             for k in ("window_start", "window_end"):
                 if k in value and not _re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(value[k])):
                     raise HTTPException(422, f"{k} must be HH:MM")
+        if key == "curate" and value.get("finish", "ask") not in ("ask", "auto"):
+            raise HTTPException(422, "finish must be ask or auto")
         if key == "curate" and "better_per_night" in value:
             value["better_per_night"] = max(0, min(200, int(value["better_per_night"])))
         if key == "log_retention_days":
@@ -641,6 +643,80 @@ async def curate_run(body: dict | None = Body(None)):
     only = (body or {}).get("item_ids")
     title = f"Curate {len(only)} title{'s' if len(only) != 1 else ''}" if only else "Curate"
     return {"job_id": await jobs.start("curate", title, lambda job: curate.run(job, only), exclusive=not only)}
+
+
+@router.get("/goals")
+async def goals_overview():
+    from . import goal
+    return await goal.overview()
+
+
+@router.get("/goals/{state}")
+async def goals_titles(state: str, limit: int = 60, q: str = ""):
+    from . import goal
+    if state not in ("done", "ready", "needs_you", "working"):
+        raise HTTPException(422, "Unknown state")
+    return await goal.titles(state, min(500, max(1, limit)), q.strip())
+
+
+@router.post("/goals/approve")
+async def goals_approve(body: dict = Body()):
+    """You've looked: approve the subtitles of these titles and let Curate finish them."""
+    from . import curate, goal
+    ids = [int(i) for i in body.get("item_ids") or []]
+    if not ids:
+        raise HTTPException(422, "No titles")
+    for i in ids:
+        await goal.approve_ready(i, "you")
+        await curate.retry(i)
+        await goal.refresh(i)
+    title = f"Finish {len(ids)} title{'s' if len(ids) != 1 else ''}"
+    now = bool(body.get("now"))
+    return {"job_id": await jobs.start("curate_now", title, lambda job: curate.run(job, ids, now), exclusive=False,
+                                       item_id=ids[0] if len(ids) == 1 else None)}
+
+
+@router.get("/items/{item_id}/goal")
+async def item_goal(item_id: int):
+    from . import goal, versions
+    return {**await goal.refresh(item_id), "versions": await versions.listing(item_id),
+            "tries": await db.fetchall("SELECT language, provider, release, score, result, note, at FROM sub_try WHERE item_id=? "
+                                       "AND provider != 'bazarr' ORDER BY id DESC LIMIT 20", (item_id,))}
+
+
+@router.get("/items/{item_id}/goals")
+async def show_goals(item_id: int):
+    from . import goal
+    return await goal.for_show(item_id)
+
+
+@router.post("/items/{item_id}/goal/run")
+async def item_goal_run(item_id: int):
+    from . import curate
+    item = await db.fetchone("SELECT kind, title FROM item WHERE id=?", (item_id,))
+    if not item:
+        raise HTTPException(404, "Title not found")
+    ids = [item_id] if item["kind"] != "show" else [r["id"] for r in await db.fetchall("SELECT id FROM item WHERE parent_id=? AND kind='episode'", (item_id,))]
+    for i in ids:
+        await curate.retry(i)
+    return {"job_id": await jobs.start("curate_now", f"Curate {item['title']}", lambda job: curate.run(job, ids, True), item_id=item_id, exclusive=False)}
+
+
+@router.get("/subversions/{old_id}/compare/{new_id}")
+async def subversion_compare(old_id: int, new_id: int):
+    from . import versions
+    return await _guarded(versions.compare(old_id, new_id))
+
+
+@router.post("/subversions/{version_id}/restore")
+async def subversion_restore(version_id: int):
+    from . import goal, versions
+    v = await db.fetchone("SELECT item_id FROM sub_version WHERE id=?", (version_id,))
+    res = await _guarded(versions.restore(version_id))
+    from . import curate
+    await curate.retry(v["item_id"])
+    await goal.refresh(v["item_id"])
+    return res
 
 
 @router.post("/curate/takeover")
@@ -1268,6 +1344,10 @@ async def subtitle_approve(sub_id: int, body: dict = Body(default={})):
     res = await _guarded(subtitles.approve(sub_id, body.get("approved", True)))
     if body.get("approved", True):
         res["lock"] = await bazarr.lock_after_approval(sub_id)
+    from . import curate, goal
+    row = await db.fetchone("SELECT item_id FROM subtitle WHERE id=?", (sub_id,))
+    await curate.retry(row["item_id"])
+    await goal.refresh(row["item_id"])
     return res
 
 

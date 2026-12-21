@@ -14,10 +14,11 @@ import FixMatch from '../components/FixMatch'
 import MediaInfo from '../components/MediaInfo'
 import Replace from '../components/Replace'
 import Posters from '../components/Posters'
+import GoalView, { GoalDots, STATE, type GoalRow, type GoalState } from '../components/Goal'
 import SubtitleTracks from '../components/SubtitleTracks'
 import { FinalButton, FinalSeriesButton } from '../components/FinalLock'
 
-type Tab = 'overview' | 'files' | 'subtitles' | 'episodes' | 'replace' | 'posters' | 'activity'
+type Tab = 'status' | 'overview' | 'files' | 'subtitles' | 'episodes' | 'replace' | 'posters' | 'activity'
 
 export default function Detail() {
   const id = Number(useParams().id)
@@ -35,11 +36,11 @@ export default function Detail() {
   if (!item) return <div className="p-8 text-zinc-500">Loading…</div>
 
   const isShow = item.kind === 'show'
-  const current: Tab = tab ?? (isShow ? 'episodes' : 'overview')
+  const current: Tab = tab ?? (isShow ? 'episodes' : 'status')
   const file = item.files[0]
   const tabs: [Tab, string][] = (isShow
-    ? [['episodes', `Episodes (${item.episodes?.length ?? 0})`], ['overview', 'Overview'], ['subtitles', 'Subtitles'], ['replace', 'Replace'], ['posters', 'Posters'], ['activity', 'Activity']]
-    : [['overview', 'Overview'], ['files', `Media info${item.files.length > 1 ? ` (${item.files.length} files)` : ''}`], ['subtitles', 'Subtitles'], ['replace', 'Replace'], ['posters', 'Posters'], ['activity', 'Activity']]
+    ? [['episodes', `Episodes (${item.episodes?.length ?? 0})`], ['overview', 'Metadata'], ['subtitles', 'Subtitles'], ['replace', 'Replace'], ['posters', 'Posters'], ['activity', 'Activity']]
+    : [['status', 'Status'], ['overview', 'Metadata'], ['files', `Media info${item.files.length > 1 ? ` (${item.files.length} files)` : ''}`], ['subtitles', 'Subtitles'], ['replace', 'Replace'], ['posters', 'Posters'], ['activity', 'Activity']]
   ).filter(([t]) => t !== 'posters' || hasPosterizarr) as [Tab, string][]
   const backTo = item.parent ? `/item/${item.parent.id}` : isShow ? '/series' : '/movies'
   const hasArt = !!(item.plex_art || item.parent)
@@ -112,9 +113,10 @@ export default function Detail() {
 
       {fixing && <FixMatch itemId={item.id} title={item.title} onClose={() => setFixing(false)} />}
       <div className="px-8 py-6">
+        {current === 'status' && <GoalView itemId={item.id} />}
         {current === 'overview' && <Overview item={item} />}
         {current === 'files' && item.files.map((f) => <MediaInfo key={f.id} file={f} languages={item.languages} itemId={item.id} />)}
-        {current === 'episodes' && <Episodes episodes={item.episodes ?? []} languages={item.languages} />}
+        {current === 'episodes' && <Episodes showId={item.id} episodes={item.episodes ?? []} languages={item.languages} />}
         {current === 'subtitles' && <SubtitleTracks itemId={item.id} kind={item.kind} languages={item.languages} subLangs={file?.sub_langs} />}
         {current === 'replace' && <Replace itemId={item.id} kind={item.kind} />}
         {current === 'posters' && <Posters itemId={item.id} posterId={item.parent?.id ?? item.id} />}
@@ -215,17 +217,19 @@ function Table({ head, rows }: { head: string[]; rows: ReactNode[][] }) {
   )
 }
 
-function Episodes({ episodes, languages }: { episodes: Episode[]; languages: string[] }) {
+function Episodes({ showId, episodes, languages }: { showId: number; episodes: Episode[]; languages: string[] }) {
+  const goals = useQuery({ queryKey: ['goal', 'show', showId], queryFn: () => api<Record<string, { state: GoalState; next: string | null; rows: GoalRow[] }>>(`/items/${showId}/goals`) })
   const seasons = [...new Set(episodes.map((e) => e.season))]
   return (
     <div className="space-y-8">
       {seasons.map((s) => (
         <section key={s}>
           <h3 className="mb-2 text-sm font-semibold text-zinc-300">{s === 0 ? 'Specials' : `Season ${s}`}</h3>
-          <Table head={['Ep', 'Title', 'Video', 'Audio', 'Subtitles', 'Size']} rows={episodes.filter((e) => e.season === s).map((e) => [
+          <Table head={['Ep', 'Title', 'Status', 'Video', 'Audio', 'Subtitles', 'Size']} rows={episodes.filter((e) => e.season === s).map((e) => [
             <span className="tabular-nums text-zinc-500">{e.episode}</span>,
             <span className="flex items-center gap-2"><Link to={`/item/${e.id}`} className="hover:text-amber-400">{e.title}</Link>
               {e.final_state && <Badge tone={e.final_state === 'changed' ? 'warn' : 'good'}>{e.final_state === 'changed' ? 'Final · changed' : 'Final'}</Badge>}</span>,
+            goals.data?.[e.id] ? <span title={goals.data[e.id].next ?? undefined}>{goals.data[e.id].state === 'done' ? <span className="text-xs text-emerald-300">{STATE.done.label}</span> : <GoalDots rows={goals.data[e.id].rows} />}</span> : <span className="text-xs text-zinc-600">Not looked at yet</span>,
             e.probe_status === 'ok' ? <span className="flex gap-1">{e.video?.resolution && <Badge>{e.video.resolution}</Badge>}<Badge tone={e.video?.codec_name === 'AV1' ? 'accent' : 'neutral'}>{e.video?.codec_name ?? e.video?.codec}</Badge>{e.video?.dynamic_range && e.video.dynamic_range !== 'SDR' && <Badge tone="warn">{e.video.dynamic_range}</Badge>}</span>
               : <Badge tone="bad">{e.probe_status === 'missing' ? 'No access' : e.probe_status ?? 'Not scanned'}</Badge>,
             (e.audio ?? []).map((a: any) => `${a.language ?? '?'}${a.format ? ` ${a.format}` : ''}`).join(', '),

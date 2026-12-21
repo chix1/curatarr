@@ -207,10 +207,15 @@ def _fp(row: dict) -> list[int]:
         return []
 
 
+def usable_same(r: dict, best: dict) -> bool:
+    return (r["status"] == "ok" and bool(r["forced"]) == bool(best["forced"]) and bool(r["sdh"]) == bool(best["sdh"])
+            and (r["score"] or 0) >= (best["score"] or 0) - 10 and similarity(_fp(best), _fp(r)) >= 0.85)
+
+
 def plan(rows: list[dict], wanted: list[str]) -> dict:
     """Pick one winner per wanted language and say what every other track is.
 
-    Order of preference: approved (an approved external file before an approved embedded track) >
+    Order of preference: an approved file >
     regular (not forced, not SDH) > SDH > forced; then score;
     then embedded text (made for this very file) over external. Image subtitles only win when
     nothing else exists, since they can't be checked or cleaned."""
@@ -225,9 +230,7 @@ def plan(rows: list[dict], wanted: list[str]) -> dict:
 
         def rank(r):
             usable = r["status"] == "ok"
-            approved = bool(r.get("approved_at"))
-            return (approved,
-                    approved and r["kind"] == "external",   # two approved: the external file is the end state
+            return (bool(r.get("approved_at")) and r["kind"] == "external",   # files next to the video are the end state
                     usable,
                     not r["forced"],
                     not r["sdh"],
@@ -235,6 +238,11 @@ def plan(rows: list[dict], wanted: list[str]) -> dict:
                     r["kind"] == "embedded",
                     r["score"] or 0)
         best = max(cand, key=rank)
+        if best["kind"] == "embedded" and best["status"] == "ok":
+            # The goal is a file next to the video. When one with the same text is there already, that's the one.
+            same_file = [r for r in cand if r["kind"] == "external" and usable_same(r, best)]
+            if same_file:
+                best = max(same_file, key=rank)
         unread = [r for r in cand if r["status"] == "embedded"]
         state = "approved" if best.get("approved_at") else "ok" if best["status"] == "ok" else "unread" if unread else "image"
         slots[lang] = {"winner": best["id"], "state": state, "wanted": lang in wanted, "unread": len(unread)}
@@ -330,6 +338,11 @@ def _ocr_edit_ok(old: str, new: str) -> tuple[bool, str]:
     return False, "more than a character fix"
 
 
+def _lone_dash(old: str, new: str) -> bool:
+    dash = lambda t: sum(1 for l in t.splitlines() if re.match(r"\s*[-–]", l))
+    return dash(new) == 1 and bool(re.match(r"\s*[-–]", new)) and dash(old) == 0
+
+
 def reconcile(before: Path, after: Path, tool: str, what: str) -> list[dict]:
     """Put back what Curatarr can't confirm in a tool's output file. Returns what was kept."""
     import pysubs2
@@ -357,7 +370,7 @@ def reconcile(before: Path, after: Path, tool: str, what: str) -> list[dict]:
             edited.append((e, a[other]))
         else:
             removed.append(e)
-    kept = []
+    kept, tidied = [], False
     end_of_film = max((e.end for e in b), default=0) / 1000
     ad_times = [e.start / 1000 for e in removed if tool == "subcleaner" and _ad_ok(txt(e), e.start / 1000, end_of_film, [])[0]]
     for e in removed:
@@ -380,7 +393,11 @@ def reconcile(before: Path, after: Path, tool: str, what: str) -> list[dict]:
         if not ok:
             x.text = e.text
             kept.append({"t": e.start / 1000, "text": txt(e), "why": why})
-    if kept:
+        elif tool == "cleanit" and "Hearing" in what and _lone_dash(txt(e), txt(x)):
+            # "JOHN: Hello." became "- Hello.": a dialogue dash with nobody to answer it.
+            x.text = re.sub(r"^((?:\{[^}]*\}|<[^>]+>)*)\s*[-–]\s*", r"\1", x.text)
+            tidied = True
+    if kept or tidied:
         a.sort()
         a.save(str(after), format_="srt", encoding="utf-8")
     return sorted(kept, key=lambda k: k["t"])
@@ -416,6 +433,10 @@ async def _source(sub: dict) -> tuple[Path, Path]:
     video = Path(local)
     if sub["kind"] == "external":
         src = video.parent / sub["ref"]
+        # Without its cues an SDH file is a regular subtitle, so it's saved under the regular name.
+        lang = sub["language"]
+        if sub.get("sdh") and lang and not sub.get("forced"):
+            return src, video.parent / f"{video.stem}.{lang}.srt"
         return src, src
     if not sub.get("cache_path") or not Path(sub["cache_path"]).exists():
         raise LookupError("Read the embedded subtitles first")
@@ -471,6 +492,12 @@ async def _signals(sub: dict, cues: list, job=None) -> tuple[list[dict], dict]:
             continue
         signals.append({"name": name, "kind": "subtitle", "trusted": trusted, "path": path, "ref_id": r["id"],
                         "m": await syncsignal.measure_async(ref, cues)})
+    if not any(s["trusted"] for s in signals):
+        # Tracks that were in the video before they were removed (their text is kept).
+        from . import versions
+        for r in await versions.as_references(sub["item_id"], f.get("duration")):
+            signals.append({"name": r["name"], "kind": "subtitle", "trusted": r["trusted"], "path": r["path"], "ref_id": None,
+                            "m": await syncsignal.measure_async(syncsignal.timeline(_cues(r["path"])), cues)})
     clear = [s for s in signals if syncsignal.confident(s["m"], "subtitle")]
     clear_trusted = any(s["trusted"] for s in clear)
     # The audio costs reading part of the video, so only when it can change the outcome: no trusted
@@ -570,8 +597,13 @@ async def propose(job: jobs.Job, sub_id: int) -> str:
     await job.advance(1, message="ffsubsync")
     from . import syncsignal
     await job.message("measuring the timing")
-    signals, _ = await _signals(sub, _cues(current), job=job)
-    dec = syncsignal.decide(signals)
+    if sub["kind"] == "embedded":
+        # Made for this very file: nothing outside it knows the timing better.
+        signals, dec = [], {"verdict": "in_sync", "basis": ["the video it came from"], "offset": 0.0, "scale": 1.0, "target": None,
+                            "why": "Came with this video, so its timing is left alone"}
+    else:
+        signals, _ = await _signals(sub, _cues(current), job=job)
+        dec = syncsignal.decide(signals)
     ref_sig = dec["target"]
     sync = {"tool": "ffsubsync", "what": "Timing", "signals": [syncsignal.describe(x) for x in signals],
             "verdict": dec["verdict"], "basis": dec["basis"], "note": dec["why"] or None,
@@ -680,6 +712,33 @@ async def proposals_for_item(item_id: int) -> list[dict]:
     return out
 
 
+def in_words(src: dict | None, fix: dict) -> str:
+    """What was done to get this file, for the history: where it came from and what each tool changed."""
+    steps, parts = json.loads(fix["steps"] or "[]"), []
+    if fix["kind"] == "translation":
+        return "Translated with Lingarr"
+    if src and src["kind"] == "embedded":
+        parts.append(f"From track {int(src['ref']) + 1} inside the video" + (" (hearing-impaired)" if src["sdh"] else ""))
+    elif src:
+        parts.append(f"From {src['ref']}")
+    for s in steps:
+        n = s.get("changed") or 0
+        if s["tool"] == "ftfy" and n:
+            parts.append(f"{n} lines with broken characters repaired")
+        elif s["tool"] == "subcleaner" and n:
+            parts.append(f"{n} ad line{'s' if n != 1 else ''} removed (subcleaner)")
+        elif s["tool"] == "cleanit" and n:
+            parts.append(f"{n} lines with hearing-impaired cues cleaned (cleanit)" if "Hearing" in s["what"] else f"{n} OCR errors fixed (cleanit)")
+        elif s["tool"] == "ffsubsync" and s.get("applied"):
+            parts.append(f"moved {s.get('offset')} s" + (f" and framerate ×{s['scale']}" if (s.get("scale") or 1) != 1 else "")
+                         + f" to fit {(s.get('basis') or ['?'])[0]} (ffsubsync)")
+        elif s["tool"] == "ffsubsync" and s.get("verdict") == "in_sync" and src and src["kind"] != "embedded":
+            parts.append("already in sync")
+        elif s["tool"] == "alass" and s.get("applied"):
+            parts.append(f"timing fixed in {len(s.get('sections') or [])} parts (alass)")
+    return " · ".join(parts)
+
+
 async def apply(fix_id: int) -> dict:
     fix = await db.fetchone("SELECT * FROM subfix WHERE id=?", (fix_id,))
     if not fix or fix["status"] != "pending":
@@ -687,6 +746,9 @@ async def apply(fix_id: int) -> dict:
     proposal, target = Path(fix["path"]), Path(fix["target"])
     if not proposal.exists():
         raise LookupError("The proposal file is gone; make a new one")
+    from . import versions
+    await versions.keep_all(fix["item_id"])
+    await versions.keep_file(fix["item_id"], target)
     backup = None
     if target.exists():
         bdir = _config() / "backup" / str(fix["item_id"])
@@ -698,6 +760,11 @@ async def apply(fix_id: int) -> dict:
     os.replace(tmp, target)
     await db.execute("UPDATE subfix SET status='applied', backup=?, result_size=? WHERE id=?",
                      (str(backup) if backup else None, target.stat().st_size, fix_id))
+    src = await db.fetchone("SELECT * FROM subtitle WHERE id=?", (fix["subtitle_id"],))
+    await versions.keep_file(fix["item_id"], target, how=in_words(src, fix))
+    for lang, p in (await versions.pins(fix["item_id"])).items():
+        if p["name"] == target.name:            # you saved a new text over an approved file: that's the approved one now
+            await versions.pin(fix["item_id"], lang, target, p["by"])
     await events.log("subtitles", f"Saved {target.name}" + (f" (original kept in /config/backup)" if backup else ""),
                      level="success", item_id=fix["item_id"])
     await _after_write(fix["item_id"])
@@ -709,6 +776,11 @@ async def undo(fix_id: int) -> dict:
     if not fix or fix["status"] != "applied":
         raise LookupError("Nothing to undo")
     target = Path(fix["target"])
+    from . import versions
+    await versions.keep_file(fix["item_id"], target)
+    got = next((l for l, p in (await versions.pins(fix["item_id"])).items() if p["name"] == target.name), None)
+    if got:
+        await versions.unpin(fix["item_id"], got)
     if fix["backup"] and Path(fix["backup"]).exists():
         shutil.copy2(fix["backup"], target)
         msg = f"Put the original {target.name} back"

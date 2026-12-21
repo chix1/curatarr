@@ -165,7 +165,8 @@ DEFAULT_SETTINGS = {
     "log_retention_days": 14,
     "cleanup_favourites": {"stars": 4.0, "tags": ["keep"]},
     "curate": {"enabled": False, "window_start": "01:00", "window_end": "07:00", "batch": 50,
-               "bazarr_search": True, "replace_damaged": False, "better_search": False, "better_per_night": 20, "smaller_search": False},          # Logs page: lines older than this are removed
+               "bazarr_search": True, "replace_damaged": False, "better_search": False, "better_per_night": 20, "smaller_search": False,
+               "weaker_matches": True, "finish": "ask"},          # Logs page: lines older than this are removed
     "subtitle_autofix": {"max_offset_s": 120.0, "max_ads": 10, "min_kept_pct": 60, "max_other_pct": 2, "use_audio": True, "batch": 200},         # removed subtitle files are kept in /config/trash this long
 }
 
@@ -189,6 +190,19 @@ async def _drop_shrink(conn: aiosqlite.Connection) -> None:
             await conn.execute("INSERT INTO setting (key, value) VALUES ('curate', ?) "
                                "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(curate),))
         await conn.execute("DELETE FROM setting WHERE key='shrink'")
+
+
+async def _goal_upgrade(conn: aiosqlite.Connection) -> None:
+    """0.38 judges titles by the goal (files next to the video), which an embedded track used to pass.
+    Every title goes through the subtitle and track stages once more. Subtitles you had approved get
+    their pin the first time Curate sees them."""
+    cur = await conn.execute("SELECT 1 FROM setting WHERE key='goal_since'")
+    if await cur.fetchone():
+        return
+    await conn.execute("DELETE FROM curate_state WHERE stage IN ('subtitles','tracks','verify')")
+    await conn.execute("INSERT INTO setting (key, value) VALUES ('goal_since', '\"0.38\"')")
+
+
 _write_lock = asyncio.Lock()
 
 
@@ -211,6 +225,9 @@ async def connect() -> aiosqlite.Connection:
     await _db.executescript(subclean.SCHEMA)
     from . import subembed
     await _db.executescript(subembed.SCHEMA)
+    from . import versions, goal
+    await _db.executescript(versions.SCHEMA)
+    await _db.executescript(goal.SCHEMA)
     from . import final
     await _db.executescript(final.SCHEMA)
     from . import muxarr
@@ -228,6 +245,7 @@ async def connect() -> aiosqlite.Connection:
     from . import watch
     await _db.executescript(watch.SCHEMA)
     await _drop_shrink(_db)
+    await _goal_upgrade(_db)
     from . import metadata
     await _db.executescript(metadata.FILL_SCHEMA)
     await damaged.migrate(_db)

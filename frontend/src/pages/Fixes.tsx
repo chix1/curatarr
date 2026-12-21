@@ -4,7 +4,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, ChevronRight, Loader2, Search } from 'lucide-react'
 import clsx from 'clsx'
 import { api, imageUrl } from '../lib/api'
-import { CuratePanel } from '../components/CuratePanel'
 
 type Action = { label: string; post?: string; body?: unknown; to?: string }
 type Problem = { code: string; group: string; severity: 'error' | 'warning' | 'info'; label: string; detail: string | null; actions: Action[] }
@@ -100,8 +99,6 @@ export default function Fixes() {
           <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Find a title" className="w-48 bg-transparent outline-none placeholder:text-zinc-600" />
         </label>
       </div>
-
-      <div className="mt-4"><CuratePanel /></div>
 
       {!d ? <p className="mt-6 text-sm text-zinc-500">Gathering…</p> : (
         <>

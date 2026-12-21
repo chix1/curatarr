@@ -138,6 +138,9 @@ async def _remove_one(job: jobs.Job | None, item_id: int, sub: dict, entry: dict
     if not path.exists():
         await db.execute("DELETE FROM subtitle WHERE id=?", (sub["id"],))
         return f"{sub['ref']} was already gone"
+    from . import versions
+    if path.suffix.lower() in (".srt", ".ass", ".ssa", ".vtt"):
+        await versions.keep_file(item_id, path)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     dest = _trash_root() / str(item_id) / stamp / sub["ref"]
     dest.parent.mkdir(parents=True, exist_ok=True)

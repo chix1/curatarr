@@ -199,9 +199,9 @@ async def candidates(limit: int, dry: bool = False) -> list[dict]:
             if dry and not done:
                 done = await db.fetchone("SELECT 1 FROM subfix WHERE subtitle_id=? AND status='pending'", (sub_id,))
             # A saved fix changes the file, so the new version would come round again: skip a file
-            # Curatarr itself wrote (an applied fix with that file's size).
-            mine = await db.fetchone("SELECT 1 FROM subfix WHERE subtitle_id=? AND kind='fix' AND status='applied' AND result_size IS ?",
-                                     (sub_id, s["size"]))
+            # Curatarr itself wrote.
+            from . import goal
+            mine = None if dry else await goal.checked(s)
             if done or mine:
                 continue
             out.append(s)

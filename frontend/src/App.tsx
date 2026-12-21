@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import Layout from './components/Layout'
 import Library from './pages/Library'
+import Overview from './pages/Overview'
 import Detail from './pages/Detail'
 import ActivityPage from './pages/Activity'
 import Logs from './pages/Logs'
@@ -26,7 +27,8 @@ export default function App() {
     <Layout connected={connected}>
       <Routes>
         <Route path="/" element={status.data && !status.data.configured
-          ? <Navigate to="/settings" replace /> : <Navigate to="/movies" replace />} />
+          ? <Navigate to="/settings" replace /> : <Navigate to="/overview" replace />} />
+        <Route path="/overview" element={<Overview />} />
         <Route path="/movies" element={<Library kind="movie" />} />
         <Route path="/series" element={<Library kind="show" />} />
         <Route path="/item/:id" element={<Detail />} />
@@ -39,7 +41,7 @@ export default function App() {
         <Route path="/calendar" element={<Calendar />} />
         <Route path="/activity" element={<ActivityPage />} />
         <Route path="/logs" element={<Logs />} />
-        <Route path="/curate" element={<Navigate to="/fixes" replace />} />
+        <Route path="/curate" element={<Navigate to="/overview" replace />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="/lab" element={<Suspense fallback={null}><Lab /></Suspense>} />
       </Routes>

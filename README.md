@@ -5,6 +5,32 @@ title has subtitles that exist and are correct. Curatarr reads your whole librar
 Radarr and Sonarr, scans every file with ffprobe and shows what each title still needs: subtitles,
 track and metadata fixes, a better file, a poster. Once a title is perfect you lock it so nothing replaces it.
 
+**The goal for every movie and episode**, and what the Overview page counts:
+
+1. the video is an MKV file
+2. it has only the audio tracks your Muxarr profile keeps
+3. one regular English and one regular Swedish subtitle file next to it (the languages are yours to set): not SDH, not forced
+4. no subtitle tracks left inside the video
+
+How a subtitle gets there, first one that works:
+
+| What there is | What Curatarr does |
+|---|---|
+| A regular one, next to the video or inside it | Cleans it and saves it as a file. One from inside keeps its timing |
+| Only a hearing-impaired one | Removes the cues and saves it as a regular file |
+| Nothing | Asks Bazarr |
+| Bazarr has nothing above its minimum score | Tries up to three weaker matches, and keeps one only if its lines fall where the film's own subtitle has them; then syncs it |
+| Still nothing | Stops and says so. Bazarr is asked again every week. Translating is a button, never automatic |
+
+Tracks inside the video are copied out and used for timing first, and removed only when both files are approved: by you, or
+on its own when both passed every check (Overview → Curate settings; waiting for you is the default). The video is then
+rewritten once, in the night window.
+
+**Everything can be put back.** Every version of every subtitle is kept in `/config/originals`, also the text of tracks that
+were inside the video, with what was done to it. The title's Status tab compares any two and puts one back. An approved
+subtitle that another program overwrites is restored. Not kept: tracks that are pictures (PGS, VobSub), removed audio
+tracks, and the original container.
+
 Curatarr never re-encodes video. Files are changed only by remuxing or by editing their headers
 (mkvtoolnix, ffmpeg stream copy), or replaced through Radarr/Sonarr.
 

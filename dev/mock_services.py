@@ -34,6 +34,22 @@ FOREIGN = [{"ratingKey": "301", "title": "Foreign Film", "year": 2019, "tmdb": "
 SHOWS = [{"ratingKey": "201", "title": "Severance", "year": 2022, "tvdb": "371980", "color": "0x2c3e50",
           "episodes": [(1, 1, "Good News About Hell"), (1, 2, "Half Loop"), (2, 1, "Hello, Ms. Cobel")]}]
 
+FINDS: dict | None = None          # with GOAL_CASES: what Bazarr can find per film (see goal_cases.py)
+if os.environ.get("GOAL_CASES"):
+    import json
+    from goal_cases import MOVIES as _GOAL
+    MOVIES, FOREIGN, SHOWS = _GOAL, [], []
+    with open(os.path.join(MEDIA, "bazarr-finds.json")) as _f:
+        FINDS = json.load(_f)
+
+
+def _current(m):
+    """A film repacked as MKV has a new name; like the real ones, the mocks see what is on disk."""
+    mkv = os.path.splitext(m["file"])[0] + ".mkv"
+    if not os.path.exists(os.path.join(MEDIA, m["file"])) and os.path.exists(os.path.join(MEDIA, mkv)):
+        m["file"] = mkv
+
+
 plex = FastAPI()
 EDITS: dict[str, dict] = {}     # ratingKey -> edited fields, locks and genres, like Plex would store them
 arr = FastAPI()
@@ -48,6 +64,7 @@ def guids(m):
 
 
 def movie_row(m):
+    _current(m)
     row = _movie_row(m)
     e = EDITS.get(m["ratingKey"], {})
     row.update(e.get("values", {}))
@@ -492,6 +509,7 @@ def arr_done():
 def radarr_movies():
     out = []
     for i, m in enumerate(MOVIES):
+        _current(m)
         if not m.get("tmdb"):
             continue
         if m["title"] == "Dune":
@@ -867,6 +885,8 @@ def bz_episodes(request: Request):
 
 
 def _bz_hist(key):
+    if FINDS is not None:
+        return BZ["history"].setdefault(key, [])
     return BZ["history"].setdefault(key, [{"action": 1, "timestamp": "2026-11-02 21:14", "language": {"code2": "sv"},
                                            "provider": "opensubtitlescom", "score": "92.5%", "upgradable": True,
                                            "description": "Swedish subtitles downloaded from opensubtitlescom with a score of 92.5%.",
@@ -897,11 +917,25 @@ def bz_episode_history(episodeid: int, length: int = -1):
     return {"data": h[:length] if length > 0 else h, "total": len(h)}
 
 
+def _bz_save(rid: int, find: dict, action: int):
+    path = os.path.splitext(_bz_movie_file(rid))[0] + ".sv.srt"
+    with open(_bz_local(path), "w") as f:
+        f.write(find["text"])
+    _bz_hist(("m", rid)).insert(0, {"action": action, "timestamp": "2026-12-20 23:30", "language": {"code2": "sv"}, "provider": "opensubtitlescom",
+                                    "score": f"{find['score']}%", "upgradable": True, "description": "", "matches": [], "dont_matches": [],
+                                    "subtitles_path": path})
+
+
 @bazarr.patch("/api/movies/subtitles")
 @bazarr.patch("/api/episodes/subtitles")
 async def bz_download_language(request: Request):
     form = _bz_form(await request.form(), request.query_params)
     key = ("m", int(form["radarrid"])) if "radarrid" in form else ("e", int(form["episodeid"]))
+    if FINDS is not None:
+        best = next((f for f in FINDS.get(form.get("radarrid", ""), []) if f["score"] >= 80), None)
+        if best and form["language"] == "sv":
+            _bz_save(int(form["radarrid"]), best, 1)
+        return Response(status_code=204)
     if form["language"] == "sv":        # pretend a better Swedish subtitle exists, nothing for other languages
         _bz_hist(key).insert(0, {"action": 4, "timestamp": "2026-12-11 23:30", "language": {"code2": "sv"},
                                  "provider": "podnapisi", "score": "96.0%", "upgradable": False,
@@ -912,6 +946,10 @@ async def bz_download_language(request: Request):
 @bazarr.get("/api/providers/movies")
 @bazarr.get("/api/providers/episodes")
 def bz_manual(radarrid: int | None = None, episodeid: int | None = None):
+    if FINDS is not None:
+        return {"data": [{"provider": "opensubtitlescom", "language": "sv", "score": f["score"], "hearing_impaired": "False", "forced": "False",
+                          "release_info": [f["release"]], "matches": ["title"], "dont_matches": ["release_group"], "original_format": "False",
+                          "subtitle": f"{radarrid}:{k}"} for k, f in enumerate(FINDS.get(str(radarrid), []))]}
     return {"data": [
         {"provider": "opensubtitlescom", "language": "sv", "score": 96, "orig_score": 115, "hearing_impaired": "False",
          "forced": "False", "release_info": ["Movie.2016.2160p.UHD.BluRay.x265-GRP"], "matches": ["title", "year", "source", "release_group"],
@@ -926,6 +964,10 @@ def bz_manual(radarrid: int | None = None, episodeid: int | None = None):
 async def bz_manual_download(request: Request):
     form = _bz_form(await request.form(), request.query_params)
     key = ("m", int(form["radarrid"])) if "radarrid" in form else ("e", int(form["episodeid"]))
+    if FINDS is not None:
+        rid, k = form["subtitle"].split(":")
+        _bz_save(int(rid), FINDS[rid][int(k)], 3)
+        return Response(status_code=204)
     _bz_hist(key).insert(0, {"action": 3, "timestamp": "2026-12-11 23:31", "language": {"code2": "sv"},
                              "provider": form["provider"], "score": "", "upgradable": False,
                              "description": "Manually downloaded", "matches": [], "dont_matches": []})

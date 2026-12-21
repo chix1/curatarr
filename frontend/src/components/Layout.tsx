@@ -1,11 +1,12 @@
 import { NavLink } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { ScrollText, Activity, CalendarDays, CalendarClock, Clapperboard, FlaskConical, Eraser, Pause, Play, Settings, Square, Tv, Wrench } from 'lucide-react'
+import { ScrollText, Activity, CalendarDays, CalendarClock, Clapperboard, FlaskConical, Eraser, Pause, Play, Settings, Square, Target, Tv, Wrench } from 'lucide-react'
 import clsx from 'clsx'
 import { api, type Job } from '../lib/api'
 import type { ReactNode } from 'react'
 
 const nav = [
+  { to: '/overview', label: 'Overview', icon: Target },
   { to: '/movies', label: 'Movies', icon: Clapperboard },
   { to: '/series', label: 'Series', icon: Tv },
   { to: '/fixes', label: 'Fixes', icon: Wrench },

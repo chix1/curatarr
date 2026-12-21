@@ -235,6 +235,9 @@ async def auto_search(item_id: int, language: str, *, hi: bool = False, forced: 
     if t["kind"] == "series":
         raise LookupError("Pick an episode")
     client = await _client()
+    from . import versions
+    await versions.keep_all(item_id)
+    await versions.unpin(item_id, language)          # you (or Curate, for a missing one) asked for a new one
     before = await _history_count(client, t)
     form = {"language": language, "hi": str(hi), "forced": str(forced)}
     if t["kind"] == "movie":
@@ -246,10 +249,28 @@ async def auto_search(item_id: int, language: str, *, hi: bool = False, forced: 
                              log=True, item_id=item_id, describe=f"Bazarr: search {language.upper()} for “{t['title']}”")
     after = await _history_count(client, t)
     replaced = after > before
+    if replaced:
+        await _keep_new(item_id, language)
     msg = (f"Bazarr downloaded a new {language.upper()} subtitle" if replaced else
            f"Bazarr found no {language.upper()} subtitle above its minimum score; nothing was replaced")
     await events.log("bazarr", msg, level="success" if replaced else "info", item_id=item_id)
     return {"replaced": replaced, "message": msg}
+
+
+async def _keep_new(item_id: int, language: str):
+    """The file Bazarr just wrote, as it came, joins the title's history with where it's from."""
+    from . import scanner, versions
+    got = await versions.video_of(item_id)
+    if not got:
+        return
+    try:
+        scores = await file_scores(item_id)
+    except Exception:  # noqa: BLE001
+        scores = {}
+    for s in scanner.find_sidecars(str(got[1])):
+        info = scores.get(s["file"])
+        if s["language"] == language and info:
+            await versions.keep_file(item_id, got[1].parent / s["file"], how=f"Downloaded by Bazarr from {info['provider']}, score {info['score']}")
 
 
 async def manual_search(item_id: int) -> dict:
@@ -274,9 +295,14 @@ async def manual_search(item_id: int) -> dict:
     return {"results": out}
 
 
-async def manual_download(item_id: int, result: dict) -> dict:
+async def manual_download(item_id: int, result: dict, quiet: bool = False) -> dict:
     t = await _target(item_id)
     client = await _client()
+    lang = (result.get("language") or "").split("-")[0]
+    from . import versions
+    await versions.keep_all(item_id)
+    if lang:
+        await versions.unpin(item_id, lang)
     form = {"hi": str(bool(result.get("hi"))), "forced": str(bool(result.get("forced"))),
             "original_format": str(result.get("original_format") or "False"), "provider": result["provider"],
             "subtitle": result["subtitle"]}
@@ -287,4 +313,6 @@ async def manual_download(item_id: int, result: dict) -> dict:
         await client.request("POST", "/api/providers/episodes",
                              data={"seriesid": t["series_id"], "episodeid": t["episode_id"], **form}, timeout=300,
                              log=True, item_id=item_id, describe=f"Bazarr: download {result.get('language', '').upper()} from {result['provider']}")
+    if lang and not quiet:
+        await _keep_new(item_id, lang)
     return {"ok": True}

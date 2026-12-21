@@ -218,7 +218,7 @@ def analyse_text(raw: bytes, fmt: str, language: str | None, video_duration: flo
     if broken:
         n_moji, moji = broken, moji_examples
     m["fp"] = fingerprint([c[2] for c in cues])
-    m.update({"words": tokens_total, "ads": n_ads, "hi": n_hi, "mojibake": n_moji, "missing_space": n_space,
+    m.update({"words": tokens_total, "ads": n_ads, "hi": n_hi, "music": sum(1 for c in cues if "♪" in c[2] or "♫" in c[2]), "mojibake": n_moji, "missing_space": n_space,
               "ocr": n_ocr, "overlaps": n_overlap, "long_cues": n_long, "bad_durations": n_bad})
     known = sum(unknown.values())
     m["unknown_pct"] = round(100 * known / tokens_total, 1) if tokens_total and own is not None else None
@@ -407,6 +407,9 @@ async def inventory_file(row: dict, mappings, *, force: bool = False, job_id=Non
              json.dumps(result.get("issues") or []), datetime.now(timezone.utc).isoformat(timespec="seconds"),
              ANALYSER_VERSION, result.get("score_after")))
     await _delete_missing(row["id"], "external", keep)
+    from . import versions
+    if await versions.guard(row["item_id"]):      # an approved file was changed or removed by another program: it's back, look again
+        return await inventory_file(row, mappings, force=True, job_id=job_id)
     await db.execute_nocommit("UPDATE media_file SET subs_sig=?, subs_checked_at=? WHERE id=?",
                               (sig, datetime.now(timezone.utc).isoformat(timespec="seconds"), row["id"]))
     return counts
@@ -416,7 +419,34 @@ TEXT_CODECS = {"subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text"}
 
 
 _embedded_lock = None
-EMBEDDED_READ_MBPS = 40
+EMBEDDED_READ_MBPS = 80
+
+
+async def _hold_to(proc, mbps: float):
+    """Keep a program from reading faster than this, by pausing it whenever it is ahead. ffmpeg's own
+    -readrate can't be used: in ffmpeg 8 it reads at about the film's own pace when only subtitles are
+    copied, whatever the number."""
+    import asyncio
+    import signal
+    import time
+    start, paused = time.monotonic(), False
+    try:
+        while proc.returncode is None:
+            await asyncio.sleep(0.25)
+            with open(f"/proc/{proc.pid}/io") as fh:
+                read = int(fh.readline().split()[1])
+            ahead = read / (mbps * 1_000_000) > time.monotonic() - start
+            if ahead != paused:
+                proc.send_signal(signal.SIGSTOP if ahead else signal.SIGCONT)
+                paused = ahead
+    except (OSError, ValueError, ProcessLookupError):
+        pass                        # finished, or not readable here: it just runs at full speed
+    finally:
+        if paused and proc.returncode is None:
+            try:
+                proc.send_signal(signal.SIGCONT)
+            except ProcessLookupError:
+                pass
 
 
 def _lowest_priority(args: list[str]) -> list[str]:
@@ -492,13 +522,7 @@ async def read_embedded(row: dict, mappings, *, job=None) -> dict:
 
     cache = CONFIG_DIR / "subcache" / str(row["id"])
     cache.mkdir(parents=True, exist_ok=True)
-    # Read speed as a multiple of real time: EMBEDDED_READ_MBPS divided by the file's own data rate.
-    per_second = st.st_size / duration if duration else 0
-    readrate = max(1.0, round(EMBEDDED_READ_MBPS * 1_000_000 / per_second, 1)) if per_second else None
-    args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-progress", "pipe:1", "-nostats"]
-    if readrate:
-        args += ["-readrate", str(readrate)]
-    args += ["-i", local]
+    args = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-progress", "pipe:1", "-nostats", "-i", local]
     for n, _ in text:
         args += ["-map", f"0:s:{n}", "-c:s", "srt", str(cache / f"{n}.srt")]
 
@@ -506,6 +530,7 @@ async def read_embedded(row: dict, mappings, *, job=None) -> dict:
         proc = await asyncio.create_subprocess_exec(*_lowest_priority(args), stdout=asyncio.subprocess.PIPE,
                                                     stderr=asyncio.subprocess.PIPE)
         last_report = 0.0
+        brake = asyncio.create_task(_hold_to(proc, EMBEDDED_READ_MBPS))
         try:
             while True:
                 line = await proc.stdout.readline()
@@ -521,8 +546,12 @@ async def read_embedded(row: dict, mappings, *, job=None) -> dict:
             err = await proc.stderr.read()
             await proc.wait()
         except asyncio.CancelledError:
+            brake.cancel()
+            await asyncio.gather(brake, return_exceptions=True)
             proc.terminate()
             raise
+        finally:
+            brake.cancel()
     if proc.returncode != 0:
         msg = f"ffmpeg could not copy the subtitles: {(err or b'').decode(errors='replace')[-200:]}"
         await _mark_embedded(row["id"], [n for n, _ in text], "error", msg)
@@ -582,7 +611,7 @@ async def read_embedded_job(job: jobs.Job, *, item_id: int | None = None):
     return msg
 
 
-async def approve(sub_id: int, approved: bool) -> dict:
+async def approve(sub_id: int, approved: bool, by: str = "you") -> dict:
     row = await db.fetchone("SELECT s.*, f.size AS file_size, f.mtime AS file_mtime FROM subtitle s "
                             "JOIN media_file f ON f.id=s.media_file_id WHERE s.id=?", (sub_id,))
     if not row:
@@ -593,6 +622,14 @@ async def approve(sub_id: int, approved: bool) -> dict:
                          (datetime.now(timezone.utc).isoformat(timespec="seconds"), size, mtime, sub_id))
     else:
         await db.execute("UPDATE subtitle SET approved_at=NULL, approved_size=NULL, approved_mtime=NULL WHERE id=?", (sub_id,))
+    # An approved file is pinned: if another program writes over it, the approved text is put back.
+    if row["kind"] == "external" and row["language"]:
+        from . import versions
+        got = await versions.video_of(row["item_id"])
+        if approved and got and (got[1].parent / row["ref"]).exists():
+            await versions.pin(row["item_id"], row["language"], got[1].parent / row["ref"], by)
+        elif not approved:
+            await versions.unpin(row["item_id"], row["language"])
     await events.log("subtitles", f"{'Approved' if approved else 'Approval removed'}: {row['ref'] if row['kind'] == 'external' else 'embedded track ' + row['ref']}",
                      item_id=row["item_id"])
     events.item_changed(row["item_id"], None)

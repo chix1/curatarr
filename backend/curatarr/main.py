@@ -38,8 +38,11 @@ async def catch_up():
     don't send them again), so a minute after starting, Curatarr asks each program for what it
     would have heard: Muxarr's finished and failed conversions, the hard links, and whether
     replacements of damaged files have been imported."""
-    from . import damaged, jobs, library, muxarr, scanner
-    await asyncio.sleep(60)
+    from . import damaged, goal, jobs, library, muxarr, scanner
+    await asyncio.sleep(5)
+    if not await db.fetchone("SELECT 1 FROM goal_state LIMIT 1") and await db.fetchone("SELECT 1 FROM media_file LIMIT 1"):
+        await jobs.start("goals", "Work out where every title stands", goal.fill_in)
+    await asyncio.sleep(55)
     try:
         if await library.connections("muxarr"):
             await jobs.start("muxarr-pickup", "Catch up on Muxarr after a restart", muxarr.pick_up_processed, exclusive=False)
